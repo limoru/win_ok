@@ -3,7 +3,7 @@ using Automation.Core.Frames;
 
 namespace Automation.Targets.Windows;
 
-internal sealed class WindowsFrameSource : IFrameSource, IAsyncDisposable
+internal sealed class WindowsFrameSource : IFrameSource, IFrameSourceSnapshot, IAsyncDisposable, IFrameSourceCaptureNow, IFrameSourceFreshFrame
 {
     private readonly object _gate = new();
     private readonly Func<nint> _resolveWindowHandle;
@@ -12,6 +12,9 @@ internal sealed class WindowsFrameSource : IFrameSource, IAsyncDisposable
     private readonly CancellationTokenSource _cancellation = new();
     private readonly CancellationToken _cancellationToken;
     private readonly List<Waiter> _waiters = [];
+
+    /// <summary>Signals the capture loop to take a picture now instead of waiting its turn.</summary>
+    private readonly SemaphoreSlim _captureNow = new(0);
     private readonly Task _captureLoop;
     private BgraFrameLease? _latest;
     private long _sequence;
@@ -66,6 +69,149 @@ internal sealed class WindowsFrameSource : IFrameSource, IAsyncDisposable
         }
 
         return await WaitNextAsync(0, _options.FirstFrameTimeout, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Newest frame without consuming the source. Used to verify that a pending click is
+    /// still aimed at the screen it was decided on; the capture loop keeps this current,
+    /// so the peek is typically only a few hundred milliseconds old.
+    /// </summary>
+    /// <summary>
+    /// Newest frame without consuming the source, used to verify that a pending click still
+    /// aims at the screen it was decided on.
+    ///
+    /// Capture is on demand, so the cached frame can be older than <see cref="PeekMaxAge"/>
+    /// when nothing has needed a picture for a while. In that case a capture is requested and
+    /// the peek waits briefly for it: the caller gets a genuinely fresh frame (usually well
+    /// under 150 ms old) instead of verifying against a stale one, and an idle bot does not
+    /// allocate 5.76 MB ten times a second.
+    /// </summary>
+    public FrameLease? TryPeekLatest()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (IsNewerThanCache(PeekMaxAge))
+        {
+            return TakeLatest();
+        }
+
+        if (_captureNow.CurrentCount == 0)
+        {
+            try
+            {
+                _captureNow.Release();
+            }
+            catch (SemaphoreFullException)
+            {
+            }
+        }
+
+        var deadline = Environment.TickCount64 + (long)PeekWait.TotalMilliseconds;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (IsNewerThanCache(PeekMaxAge * 2))
+            {
+                break;
+            }
+
+            Thread.Sleep(5);
+        }
+
+        return TakeLatest();
+    }
+
+    /// <summary>
+    /// 主动抓一帧并等待它完成（消费者独占模型的基础）：先取当前序号，再唤醒抓帧循环，
+    /// 然后等到出现更新的帧为止。这样处理器可以"要一张现在的画面"，而不是拿队列里的旧帧。
+    /// </summary>
+    public async ValueTask<FrameLease?> CaptureNowAsync(
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        long before;
+        lock (_gate)
+        {
+            before = _latest?.Sequence ?? 0;
+        }
+
+        if (_captureNow.CurrentCount == 0)
+        {
+            try
+            {
+                _captureNow.Release();
+            }
+            catch (SemaphoreFullException)
+            {
+            }
+        }
+
+        var deadline = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
+        while (Environment.TickCount64 < deadline)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_gate)
+            {
+                if (_latest is not null && _latest.Sequence > before)
+                {
+                    return CreateLease(_latest);
+                }
+            }
+
+            await Task.Delay(5, cancellationToken).ConfigureAwait(false);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 已缓存帧的纯内存检查：序号更新、且拍摄时间不早于最后一次输入完成。
+    /// 不做任何抓帧、不阻塞——用于稳态下直接复用 OCR/路由期间已产生的帧。
+    /// </summary>
+    public FrameLease? TryTakeFresh(long afterSequence, DateTimeOffset minimumCapturedAt)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        lock (_gate)
+        {
+            if (_latest is null
+                || _latest.Sequence <= afterSequence
+                || _latest.CapturedAt < minimumCapturedAt)
+            {
+                return null;
+            }
+
+            return CreateLease(_latest);
+        }
+    }
+
+    /// <summary>Age beyond which a cached frame is not good enough to verify a click.</summary>
+    private static readonly TimeSpan PeekMaxAge = TimeSpan.FromMilliseconds(150);
+
+    private static readonly TimeSpan PeekWait = TimeSpan.FromMilliseconds(200);
+
+    private bool IsNewerThanCache(TimeSpan maxAge)
+    {
+        lock (_gate)
+        {
+            return _latest is not null && DateTimeOffset.Now - _latest.CapturedAt <= maxAge;
+        }
+    }
+
+    private FrameLease? TakeLatest()
+    {
+        lock (_gate)
+        {
+            return _latest is null ? null : CreateLease(_latest);
+        }
+    }
+
+    private bool HasWaiters()
+    {
+        lock (_gate)
+        {
+            return _waiters.Count > 0;
+        }
     }
 
     public async ValueTask<FrameLease> WaitNextAsync(
@@ -160,12 +306,12 @@ internal sealed class WindowsFrameSource : IFrameSource, IAsyncDisposable
 
             try
             {
-                var elapsed = Stopwatch.GetElapsedTime(iterationStarted);
-                var remaining = _options.CaptureInterval - elapsed;
-                if (remaining > TimeSpan.Zero)
-                {
-                    await Task.Delay(remaining, _cancellationToken).ConfigureAwait(false);
-                }
+                // Capture on demand: when a consumer is waiting we keep the responsive
+                // interval; otherwise we idle, and a peek requests an immediate capture.
+                // Unconditional 100 ms captures allocated 5.76 MB ten times a second, which
+                // showed up as a working set that only ever grew.
+                var interval = HasWaiters() ? _options.CaptureInterval : _options.IdleCaptureInterval;
+                await _captureNow.WaitAsync(interval, _cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (_cancellationToken.IsCancellationRequested)
             {

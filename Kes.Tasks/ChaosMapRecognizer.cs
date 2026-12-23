@@ -22,6 +22,9 @@ public static class ChaosMapRecognizer
             ["event_in_map"] = "事件"
         };
 
+    /// <summary>特殊图标归属节点的最大距离；0.035 太宽，图标会被挂到相邻节点上。</summary>
+    private const double SpecialFeatureMaxDistance = 0.02;
+
     private static readonly IReadOnlyDictionary<string, int> SpecialFeaturePriorities =
         new Dictionary<string, int>(StringComparer.Ordinal)
         {
@@ -38,7 +41,7 @@ public static class ChaosMapRecognizer
         FeatureSearchRegion? region = null,
         double featureThreshold = 0.85,
         double lineThreshold = 0.30,
-        double specialFeatureThreshold = 0.65)
+        double specialFeatureThreshold = 0.85)
     {
         ArgumentNullException.ThrowIfNull(frame);
         ArgumentNullException.ThrowIfNull(featureMatcher);
@@ -152,16 +155,29 @@ public static class ChaosMapRecognizer
 
         foreach (var special in deduplicatedSpecials)
         {
-            var nearest = indexedNodes
-                .OrderBy(node => Distance(node.Candidate, special))
-                .FirstOrDefault();
-            if (nearest is null || Distance(nearest.Candidate, special) > 0.035)
+            var ranked = indexedNodes
+                .Select(node => (Node: node, Distance: Distance(node.Candidate, special)))
+                .OrderBy(item => item.Distance)
+                .Take(2)
+                .ToArray();
+            var nearest = ranked.FirstOrDefault().Node;
+            var nearestDistance = ranked.Length > 0 ? ranked[0].Distance : double.NaN;
+            var secondDistance = ranked.Length > 1 ? ranked[1].Distance : double.NaN;
+            if (nearest is null || nearestDistance > SpecialFeatureMaxDistance)
             {
+                log?.Invoke(
+                    $"[map] 特殊图标 {special.FeatureName} @({special.X:0.000},{special.Y:0.000}) "
+                    + $"最近节点距离={nearestDistance:0.000} 次近={secondDistance:0.000} "
+                    + $"超过 {SpecialFeatureMaxDistance:0.000}，丢弃。");
                 continue;
             }
 
             special.NodeId = nearest.Id;
             nearest.SpecialFeatures.Add(new ChaosMapSpecialFeature(special.FeatureName, special.Priority));
+            log?.Invoke(
+                $"[map] 特殊图标 {special.FeatureName} @({special.X:0.000},{special.Y:0.000}) "
+                + $"→ 节点#{nearest.Id}（{nearest.Candidate.NodeType}）距离={nearestDistance:0.000} "
+                + $"次近={secondDistance:0.000} 置信度={special.Confidence:0.00}");
         }
 
         var adjacency = indexedNodes.ToDictionary(

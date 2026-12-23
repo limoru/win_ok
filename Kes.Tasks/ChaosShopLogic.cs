@@ -130,9 +130,7 @@ public static class ChaosShopLogic
                 }
 
                 var cardName = cards[index].Name.Trim();
-                if (cardName.Length == 0
-                    || (!cardName.Contains(target, StringComparison.Ordinal)
-                        && !target.Contains(cardName, StringComparison.Ordinal)))
+                if (!MatchesPriorityName(cardName, target))
                 {
                     continue;
                 }
@@ -144,6 +142,45 @@ public static class ChaosShopLogic
 
         return selected;
     }
+
+    /// <summary>
+    /// Whether an OCR card name refers to a configured priority entry.
+    ///
+    /// The configuration is read as: whitespace separates tokens, and every token is a
+    /// contiguous run of characters that must appear **whole** inside the OCR name. A single
+    /// character is never used as evidence.
+    ///
+    /// That rule exists because OCR regularly returns fragments: a card read as "之" used to
+    /// match the configured entry "水之伞" through plain containment, and the bot destroyed a
+    /// card the user never listed. Writing "展开极光 200%" in the configuration makes
+    /// "展开极光" its own token; "展开极光200%" without a space is one indivisible token and
+    /// will not match a plain "展开极光" read.
+    /// </summary>
+    internal static bool MatchesPriorityName(string cardName, string target)
+    {
+        if (string.IsNullOrWhiteSpace(cardName) || string.IsNullOrWhiteSpace(target))
+        {
+            return false;
+        }
+
+        foreach (var token in target.Split(TokenSeparators, StringSplitOptions.RemoveEmptyEntries))
+        {
+            // Single characters carry no identity: they are OCR noise far more often than names.
+            if (token.Length < 2)
+            {
+                continue;
+            }
+
+            if (cardName.Contains(token, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static readonly char[] TokenSeparators = [' ', '\t', '\u3000', '\n', '\r'];
 
     public static IReadOnlyList<int> SelectFallbackCardIndexes(
         IReadOnlyList<ChaosCardInfo> cards,

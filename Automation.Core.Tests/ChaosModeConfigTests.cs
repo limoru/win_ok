@@ -115,6 +115,18 @@ public sealed class ChaosModeConfigTests
     }
 
     [Fact]
+    public void ActionMaxAttemptsUsesSupportedRange()
+    {
+        var option = ChaosModeConfigSchema.Instance.Options.Single(option =>
+            option.Key == ChaosModeConfigSchema.ActionMaxAttemptsKey);
+
+        Assert.Equal(TaskConfigValueKind.Integer, option.Kind);
+        Assert.Equal(5, option.DefaultValue);
+        Assert.Equal(2, option.Minimum);
+        Assert.Equal(10, option.Maximum);
+    }
+
+    [Fact]
     public void SnowboundPromiseSeasonExposesOnlyItsMemoryPriorityFields()
     {
         var season = ChaosModeConfigSchema.Instance.Options.Single(option =>
@@ -126,14 +138,22 @@ public sealed class ChaosModeConfigTests
         Assert.Equal(
             [
                 ChaosModeConfigSchema.SnowMemoryPriorityKey,
-                ChaosModeConfigSchema.SnowPrecisionMemoryPriorityKey
+                ChaosModeConfigSchema.SnowPrecisionMemoryPriorityKey,
+                "约定优先级"
             ],
             group.Options.Select(option => option.Key));
-        Assert.All(group.Options, option =>
-        {
-            Assert.Equal(TaskConfigValueKind.StringList, option.Kind);
-            Assert.Empty((IReadOnlyList<string>)option.DefaultValue);
-        });
+
+        var memory = group.Options.Single(option =>
+            option.Key == ChaosModeConfigSchema.SnowMemoryPriorityKey);
+        Assert.Equal(TaskConfigValueKind.StringList, memory.Kind);
+        Assert.Empty((IReadOnlyList<string>)memory.DefaultValue);
+
+        // 加工记忆 selection is positional: 1/2/3 = left/middle/right.
+        var precision = group.Options.Single(option =>
+            option.Key == ChaosModeConfigSchema.SnowPrecisionMemoryPriorityKey);
+        Assert.Equal(TaskConfigValueKind.Choice, precision.Kind);
+        Assert.Equal(["1", "2", "3"], precision.Choices);
+        Assert.Equal("1", precision.DefaultValue);
     }
 
 }

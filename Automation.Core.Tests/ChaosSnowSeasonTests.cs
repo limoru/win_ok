@@ -39,15 +39,67 @@ public sealed class ChaosSnowSeasonTests
                 [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.NoSeasonContent
             });
 
-        await otherTask.RunOnceAsync(otherContext, CancellationToken.None);
+        Assert.False(await otherTask.RunOnceAsync(otherContext, CancellationToken.None));
         Assert.Empty(otherInput.Clicks);
+        Assert.False(otherTask.RunState.SnowWhiteMemoryPageActive);
+        Assert.False(otherTask.RunState.SnowWhiteMemoryInputSent);
     }
 
     [Fact]
-    public async Task SnowEventWithoutIconPressesF1OnlyOnceForSamePage()
+    public async Task SnowWhiteMemoryClicksCloseHintOnceAndAllowsANewPageSession()
+    {
+        var task = new ChaosModeTask();
+        var input = new RecordingInputSink();
+        var config = new Dictionary<string, object>
+        {
+            [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason
+        };
+        var firstOcr = CreateOcr(
+            "获得[纯白的记忆] 点击屏幕可关闭",
+            Line("纯白的记忆", 688, 196, 180, 39),
+            Line("点击屏幕可关闭", 705, 825, 192, 32));
+
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(firstOcr, input, config),
+            CancellationToken.None));
+        var closeClick = Assert.Single(input.Clicks);
+        Assert.InRange(closeClick.X, 0.500, 0.502);
+        Assert.InRange(closeClick.Y, 0.933, 0.935);
+
+        var changedFingerprintOcr = CreateOcr(
+            "获得[纯白的记忆] 点击屏幕可关闭",
+            Line("纯白的记忆", 721, 196, 147, 35),
+            Line("点击屏幕可关闭", 705, 825, 192, 32));
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(changedFingerprintOcr, input, config),
+            CancellationToken.None));
+        Assert.Single(input.Clicks);
+
+        var endInput = new RecordingInputSink();
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(
+                CreateOcr("前往记忆之末", Line("前往记忆之末", 650, 790, 300, 38)),
+                endInput,
+                config),
+            CancellationToken.None));
+        Assert.Single(endInput.Clicks);
+
+        var nextSessionInput = new RecordingInputSink();
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(firstOcr, nextSessionInput, config),
+            CancellationToken.None));
+        Assert.Single(nextSessionInput.Clicks);
+    }
+
+    [Fact]
+    public async Task SnowEventWithoutIconPressesF1OnlyOnceForSameSemanticPageDespiteOcrJitter()
     {
         var task = new ChaosModeTask();
         var ocr = CreateOcr("铭刻的记忆", Line("铭刻的记忆", 610, 90, 380, 42));
+        var changedOcr = CreateOcr(
+            "闪烁噪声A 铭刻的记忆",
+            Line("闪烁噪声A", 100, 40, 130, 30),
+            Line("铭刻的记忆", 610, 90, 380, 42));
         var config = new Dictionary<string, object>
         {
             [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason
@@ -60,9 +112,58 @@ public sealed class ChaosSnowSeasonTests
         Assert.Equal([InputKey.F1], input.Keys);
 
         Assert.True(await task.RunOnceAsync(
-            CreateContext(ocr, input, config),
+            CreateContext(changedOcr, input, config),
             CancellationToken.None));
         Assert.Equal([InputKey.F1], input.Keys);
+    }
+
+    [Fact]
+    public async Task SnowEventWithoutIconUsesSelectedEventNodeWhenTitleOmitsEventKeyword()
+    {
+        var task = new ChaosModeTask();
+        task.RunState.PendingEventLanding = true;
+        task.RunState.NodeType = "事件";
+        var input = new RecordingInputSink();
+        var ocr = CreateOcr(
+            "命运的抉择 点击屏幕",
+            Line("命运的抉择", 650, 80, 300, 40),
+            Line("点击屏幕", 650, 820, 300, 40));
+
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(
+                ocr,
+                input,
+                new Dictionary<string, object>
+                {
+                    [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason
+                }),
+            CancellationToken.None));
+
+        Assert.Equal([InputKey.F1], input.Keys);
+        Assert.Empty(input.Clicks);
+    }
+
+    [Fact]
+    public async Task SnowPendingLandingWithoutSkipPromptDoesNotClaimTitlePage()
+    {
+        var task = new ChaosModeTask();
+        task.RunState.PendingEventLanding = true;
+        task.RunState.NodeType = "事件";
+        var input = new RecordingInputSink();
+        var ocr = CreateOcr("命运的抉择", Line("命运的抉择", 650, 80, 300, 40));
+
+        Assert.False(await task.RunOnceAsync(
+            CreateContext(
+                ocr,
+                input,
+                new Dictionary<string, object>
+                {
+                    [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason
+                }),
+            CancellationToken.None));
+
+        Assert.Empty(input.Keys);
+        Assert.Empty(input.Clicks);
     }
 
     [Theory]
@@ -97,7 +198,8 @@ public sealed class ChaosSnowSeasonTests
             CancellationToken.None));
 
         Assert.Equal(expectedPhase, task.RunState.SnowSeasonPhase);
-        var click = Assert.Single(input.Clicks);
+        Assert.Equal(2, input.Clicks.Count);
+        var click = input.Clicks[0];
         Assert.InRange(click.X, 0.55, 0.58);
         Assert.InRange(click.Y, 0.81, 0.85);
     }
@@ -127,7 +229,82 @@ public sealed class ChaosSnowSeasonTests
     }
 
     [Fact]
-    public async Task SnowMemoryRefreshesEachCardThreeTimesThenChoosesRandomCard()
+    public async Task ConfiguredSnowMemoryClicksCardTitleInsteadOfHighConfidenceBodyLabel()
+    {
+        var input = new RecordingInputSink();
+        var task = new ChaosModeTask();
+        var ocr = CreateOcr(
+            "选择铭刻的记忆 记忆：万花筒 记忆：渴望 记忆：丧失 记忆",
+            Line("选择铭刻的记忆", 658, 79, 286, 49),
+            Line("记忆：万花筒", 301, 190, 210, 53),
+            Line("记忆：渴望", 711, 194, 171, 47),
+            Line("记忆：丧失", 1060, 194, 224, 52),
+            new OcrTextLine(
+                "记忆",
+                0.9991,
+                new OcrTextRegion(1144, 429, 75, 30)),
+            Line("重新搜索 3/3", 266, 724, 110, 34),
+            Line("重新搜索 3/3", 627, 721, 148, 39),
+            Line("重新搜索 3/3", 1031, 720, 148, 40));
+
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(
+                ocr,
+                input,
+                new Dictionary<string, object>
+                {
+                    [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason,
+                    [ChaosModeConfigSchema.SnowMemoryPriorityKey] = new[] { "记忆 丧失" }
+                }),
+            CancellationToken.None));
+
+        var click = Assert.Single(input.Clicks);
+        Assert.InRange(click.X, 0.732, 0.734);
+        Assert.InRange(click.Y, 0.243, 0.246);
+        Assert.Equal(SnowSeasonPhase.PlanCardSelected, task.RunState.SnowSeasonPhase);
+    }
+
+    /// <summary>
+    /// Regression: with only two of three refresh rows recognised, the old builder derived
+    /// card regions from midpoints between the recognised rows, so the right-hand region
+    /// spanned cards 2+3 and their titles/body text were concatenated into one candidate.
+    /// A configured name belonging to card 3 then matched that blob and the click landed on
+    /// card 2. Regions must come from the fixed three columns instead.
+    /// </summary>
+    [Fact]
+    public async Task SnowMemoryPicksTheConfiguredCardEvenWhenARefreshRowIsMissing()
+    {
+        var task = new ChaosModeTask();
+        var config = new Dictionary<string, object>
+        {
+            [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason,
+            [ChaosModeConfigSchema.SnowMemoryPriorityKey] = new[] { "记忆 埋怨" }
+        };
+        var ocr = CreateOcr(
+            "选择铭刻的记忆 记忆：渴望 记忆：贪婪 记忆：埋怨",
+            Line("选择铭刻的记忆", 560, 90, 360, 38),
+            Line("记忆：渴望", 320, 330, 220, 36),
+            Line("记忆：贪婪", 720, 330, 220, 36),
+            Line("记忆：埋怨", 1120, 330, 220, 36),
+            Line("若发动可增加韧性伤害的攻击卡牌", 320, 600, 220, 30),
+            Line("1回合内若发动3次全体攻击卡牌", 720, 600, 220, 30),
+            Line("1回合内若丢弃3张攻击卡牌", 1120, 600, 220, 30),
+            // Only two of the three refresh rows are recognised (the reported situation).
+            Line("重新搜索", 380, 760, 120, 30),
+            Line("重新搜索", 780, 760, 120, 30));
+        var input = new RecordingInputSink();
+
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(ocr, input, config),
+            CancellationToken.None));
+
+        var click = Assert.Single(input.Clicks);
+        Assert.InRange(click.X, 0.74, 0.80);
+        Assert.InRange(click.Y, 0.36, 0.41);
+    }
+
+    [Fact]
+    public async Task SnowMemoryRetriesOncePerCardWhenCountDoesNotChangeThenChoosesRandomCard()
     {
         var task = new ChaosModeTask();
         var config = new Dictionary<string, object>
@@ -138,7 +315,10 @@ public sealed class ChaosSnowSeasonTests
         var ocr = CreateSnowMemoryOcr("霜之一", "霜之二", "霜之三");
         var refreshClicks = new List<RelativePoint>();
 
-        for (var index = 0; index < 9; index++)
+        // The OCR is identical every frame, so the remaining counter never decreases.
+        // Each slot is clicked twice (one retry for a click that may have been lost), then
+        // declared exhausted and the flow falls through to a random pick.
+        for (var index = 0; index < 6; index++)
         {
             var input = new RecordingInputSink();
             Assert.True(await task.RunOnceAsync(
@@ -147,12 +327,8 @@ public sealed class ChaosSnowSeasonTests
             refreshClicks.Add(Assert.Single(input.Clicks));
         }
 
-        Assert.Equal([3, 3, 3], task.RunState.SnowMemoryRefreshAttempts);
-        foreach (var group in refreshClicks.Chunk(3))
-        {
-            Assert.Single(group.Select(point => Math.Round(point.X, 4)).Distinct());
-            Assert.All(group, point => Assert.InRange(point.Y, 0.85, 0.87));
-        }
+        Assert.Equal([2, 2, 2], task.RunState.SnowMemoryRefreshAttempts);
+        Assert.All(refreshClicks, point => Assert.InRange(point.Y, 0.85, 0.87));
 
         var randomInput = new RecordingInputSink();
         Assert.True(await task.RunOnceAsync(
@@ -164,7 +340,170 @@ public sealed class ChaosSnowSeasonTests
     }
 
     [Fact]
-    public async Task SnowMemoryWaitsWhenRerollButtonsAreNotFullyRecognized()
+    public async Task SnowMemoryStopsRefreshingWhenTheCounterDoesNotDecrease()
+    {
+        var task = new ChaosModeTask();
+        var config = new Dictionary<string, object>
+        {
+            [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason,
+            [ChaosModeConfigSchema.SnowMemoryPriorityKey] = Array.Empty<string>()
+        };
+        var ocr = CreateOcr(
+            "选择铭刻的记忆 霜之一 霜之二 霜之三 重新搜索 1/4 重新搜索 0/4 重新搜索 0/4",
+            Line("选择铭刻的记忆", 560, 90, 360, 38),
+            Line("霜之一", 150, 350, 200, 38),
+            Line("霜之二", 550, 350, 200, 38),
+            Line("霜之三", 950, 350, 200, 38),
+            Line("重新搜索", 150, 760, 120, 30),
+            Line("1/4", 330, 760, 60, 30),
+            Line("重新搜索", 550, 760, 120, 30),
+            Line("0/4", 730, 760, 60, 30),
+            Line("重新搜索", 950, 760, 120, 30),
+            Line("0/4", 1130, 760, 60, 30));
+
+        // The 1/4 slot is clicked twice because a single unchanged frame is ambiguous.
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var refreshInput = new RecordingInputSink();
+            Assert.True(await task.RunOnceAsync(
+                CreateContext(ocr, refreshInput, config),
+                CancellationToken.None));
+            var refreshClick = Assert.Single(refreshInput.Clicks);
+            Assert.InRange(refreshClick.X, 0.12, 0.14);
+            Assert.InRange(refreshClick.Y, 0.85, 0.87);
+        }
+
+        var randomInput = new RecordingInputSink();
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(ocr, randomInput, config),
+            CancellationToken.None));
+        var randomClick = Assert.Single(randomInput.Clicks);
+        Assert.InRange(randomClick.Y, 0.37, 0.42);
+        Assert.Equal([2, 0, 0], task.RunState.SnowMemoryRefreshAttempts);
+        Assert.Equal(SnowSeasonPhase.PlanCardSelected, task.RunState.SnowSeasonPhase);
+    }
+
+    [Fact]
+    public async Task SnowMemoryRefreshesWithoutCountersInsteadOfWaiting()
+    {
+        var input = new RecordingInputSink();
+        var task = new ChaosModeTask();
+        var ocr = CreateOcr(
+            "选择铭刻的记忆 霜之一 霜之二 霜之三 重新搜索",
+            Line("选择铭刻的记忆", 560, 90, 360, 38),
+            Line("霜之一", 150, 350, 200, 38),
+            Line("霜之二", 550, 350, 200, 38),
+            Line("霜之三", 950, 350, 200, 38),
+            Line("重新搜索", 150, 760, 120, 30),
+            Line("重新搜索", 550, 760, 120, 30),
+            Line("重新搜索", 950, 760, 120, 30));
+
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(
+                ocr,
+                input,
+                new Dictionary<string, object>
+                {
+                    [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason,
+                    [ChaosModeConfigSchema.SnowMemoryPriorityKey] = Array.Empty<string>()
+                }),
+            CancellationToken.None));
+
+        var click = Assert.Single(input.Clicks);
+        Assert.InRange(click.Y, 0.85, 0.87);
+        Assert.Equal([1, 0, 0], task.RunState.SnowMemoryRefreshAttempts);
+    }
+
+    [Fact]
+    public async Task SnowMemoryRecognizesRefreshLimitOnceAndReusesItForLaterFrames()
+    {
+        var input = new RecordingInputSink();
+        var task = new ChaosModeTask();
+        var config = new Dictionary<string, object>
+        {
+            [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason,
+            [ChaosModeConfigSchema.SnowMemoryPriorityKey] = Array.Empty<string>()
+        };
+        TaskContext? firstContext = null;
+
+        firstContext = CreateContext(
+            CreateOcr(
+                "选择铭刻的记忆 霜之一 霜之二 霜之三 重新搜索 重新搜索 4/4 重新搜索",
+                Line("选择铭刻的记忆", 560, 90, 360, 38),
+                Line("霜之一", 150, 350, 200, 38),
+                Line("霜之二", 550, 350, 200, 38),
+                Line("霜之三", 950, 350, 200, 38),
+                Line("重新搜索", 150, 760, 120, 30),
+                Line("重新搜索", 550, 760, 120, 30),
+                Line("4/4", 730, 760, 60, 30),
+                Line("重新搜索", 950, 760, 120, 30)),
+            input,
+            config);
+        Assert.True(await task.RunOnceAsync(firstContext, CancellationToken.None));
+
+        var firstClick = Assert.Single(input.Clicks);
+        Assert.InRange(firstClick.X, 0.12, 0.14);
+        Assert.InRange(firstClick.Y, 0.85, 0.87);
+        Assert.Equal(4, task.RunState.SnowMemoryRefreshLimit);
+        Assert.Equal([1, 0, 0], task.RunState.SnowMemoryRefreshAttempts);
+
+        input.Clicks.Clear();
+        TaskContext? secondContext = null;
+        secondContext = CreateContext(
+            CreateOcr(
+                "选择铭刻的记忆 霜之一 霜之二 霜之三 重新搜索 重新搜索 重新搜索",
+                Line("选择铭刻的记忆", 560, 90, 360, 38),
+                Line("霜之一", 150, 350, 200, 38),
+                Line("霜之二", 550, 350, 200, 38),
+                Line("霜之三", 950, 350, 200, 38),
+                Line("重新搜索", 150, 760, 120, 30),
+                Line("重新搜索", 550, 760, 120, 30),
+                Line("重新搜索", 950, 760, 120, 30)),
+            input,
+            config);
+        Assert.True(await task.RunOnceAsync(secondContext, CancellationToken.None));
+
+        var secondClick = Assert.Single(input.Clicks);
+        Assert.InRange(secondClick.X, 0.12, 0.14);
+        Assert.Equal([2, 0, 0], task.RunState.SnowMemoryRefreshAttempts);
+        Assert.DoesNotContain(
+            firstContext.GetRecentLogs().Concat(secondContext.GetRecentLogs()),
+            log => log.Contains("刷新次数未完整识别", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SnowMemoryWaitsInsteadOfClickingAFixedPointWhenNoStableCardAnchorExists()
+    {
+        var input = new RecordingInputSink();
+        var task = new ChaosModeTask();
+        var ocr = CreateOcr(
+            "选择铭刻的记忆 记忆 记忆 记忆 重新搜索 3/3 重新搜索 3/3 重新搜索 3/3",
+            Line("选择铭刻的记忆", 560, 90, 360, 38),
+            Line("记忆", 150, 350, 80, 38),
+            Line("记忆", 550, 350, 80, 38),
+            Line("记忆", 950, 350, 80, 38),
+            Line("重新搜索 3/3", 150, 760, 180, 30),
+            Line("重新搜索 3/3", 550, 760, 180, 30),
+            Line("重新搜索 3/3", 950, 760, 180, 30));
+        TaskContext? context = null;
+
+        context = CreateContext(
+            ocr,
+            input,
+            new Dictionary<string, object>
+            {
+                [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason,
+                [ChaosModeConfigSchema.SnowMemoryPriorityKey] = Array.Empty<string>()
+            });
+        Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
+
+        Assert.Empty(input.Clicks);
+        Assert.Equal([0, 0, 0], task.RunState.SnowMemoryRefreshAttempts);
+        Assert.Contains(context.GetRecentLogs(), log => log.Contains("未识别到候选卡牌", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SnowMemoryActsWithoutWaitingWhenSomeRerollButtonsAreMissing()
     {
         var input = new RecordingInputSink();
         var task = new ChaosModeTask();
@@ -188,8 +527,11 @@ public sealed class ChaosSnowSeasonTests
                 }),
             CancellationToken.None));
 
-        Assert.Empty(input.Clicks);
-        Assert.Equal([0, 0, 0], task.RunState.SnowMemoryRefreshAttempts);
+        // Only two refresh rows were recognised, but that is enough to start refreshing
+        // instead of waiting for a third one that OCR may never produce.
+        var click = Assert.Single(input.Clicks);
+        Assert.InRange(click.Y, 0.85, 0.87);
+        Assert.Equal([1, 0, 0], task.RunState.SnowMemoryRefreshAttempts);
     }
 
     [Fact]
@@ -266,6 +608,155 @@ public sealed class ChaosSnowSeasonTests
     }
 
     [Fact]
+    public async Task PrecisionMemorySelectsTheConfiguredPosition()
+    {
+        // The three 加工记忆 candidates share the same title and differ only by effect numbers,
+        // so the field is positional: 3 = the right-hand card.
+        var task = new ChaosModeTask();
+        var config = new Dictionary<string, object>
+        {
+            [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason,
+            [ChaosModeConfigSchema.SnowPrecisionMemoryPriorityKey] = "3"
+        };
+
+        var processingInput = new RecordingInputSink();
+        var processingOcr = CreateOcr(
+            "加工记忆 1 精密加工记忆 1",
+            Line("加工记忆 1", 1120, 805, 180, 34),
+            Line("精密加工记忆 1", 1120, 850, 240, 34));
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(processingOcr, processingInput, config),
+            CancellationToken.None));
+        Assert.Equal(SnowSeasonPhase.PrecisionCardChoice, task.RunState.SnowSeasonPhase);
+
+        var selectionInput = new RecordingInputSink();
+        var selectionOcr = CreateOcr(
+            "选择铭刻的记忆（加工记忆） 记忆：丧失 记忆：丧失 记忆：丧失",
+            Line("选择铭刻的记忆（加工记忆）", 510, 90, 520, 38),
+            Line("记忆：丧失", 170, 360, 220, 38),
+            Line("记忆：丧失", 570, 360, 200, 38),
+            Line("记忆：丧失", 970, 360, 200, 38));
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(selectionOcr, selectionInput, config),
+            CancellationToken.None));
+
+        var click = Assert.Single(selectionInput.Clicks);
+        Assert.InRange(click.X, 0.66, 0.68);
+        Assert.InRange(click.Y, 0.40, 0.44);
+    }
+
+    [Fact]
+    public async Task PrecisionActionPrefersThePrecisionButtonAfterTheCardWasChosen()
+    {
+        // After the card is picked the overview page still shows the (now used) 加工记忆
+        // button; the next action must be 精密加工记忆 so the round advances.
+        var task = new ChaosModeTask();
+        task.RunState.SnowSeasonPhase = SnowSeasonPhase.PrecisionEventSelected;
+        var config = new Dictionary<string, object>
+        {
+            [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason,
+            [ChaosModeConfigSchema.SnowPrecisionMemoryPriorityKey] = "1"
+        };
+        var input = new RecordingInputSink();
+        var ocr = CreateOcr(
+            "加工记忆 1 精密加工记忆 1",
+            Line("加工记忆 1", 1120, 805, 180, 34),
+            Line("精密加工记忆 1", 1120, 850, 240, 34));
+
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(ocr, input, config),
+            CancellationToken.None));
+
+        var click = Assert.Single(input.Clicks);
+        Assert.InRange(click.Y, 0.94, 0.98);
+        Assert.Equal(SnowSeasonPhase.PrecisionConfirmPending, task.RunState.SnowSeasonPhase);
+    }
+
+    [Fact]
+    public async Task PrecisionPickerIsRecognisedWithoutAPriorPhase()
+    {
+        // Regression: attaching the task while the 加工记忆 picker is already open used to fall
+        // through to the generic "confirm" route, which clicked the disabled 确认 forever.
+        var task = new ChaosModeTask();
+        var config = new Dictionary<string, object>
+        {
+            [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason,
+            [ChaosModeConfigSchema.SnowPrecisionMemoryPriorityKey] = "2"
+        };
+        var input = new RecordingInputSink();
+        var ocr = CreateOcr(
+            "加工记忆 查看原件 记忆：丧失 记忆：丧失 记忆：丧失 确认 免费",
+            Line("加工记忆", 742, 127, 137, 41),
+            Line("查看原件", 1398, 131, 106, 35),
+            Line("记忆：丧失", 315, 263, 172, 45),
+            Line("记忆：丧失", 716, 263, 173, 49),
+            Line("记忆：丧失", 1121, 263, 170, 45),
+            Line("确认", 1303, 849, 62, 37),
+            Line("免费", 1498, 849, 59, 37));
+
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(ocr, input, config),
+            CancellationToken.None));
+
+        var click = Assert.Single(input.Clicks);
+        Assert.InRange(click.X, 0.48, 0.52);
+        Assert.InRange(click.Y, 0.28, 0.36);
+        Assert.Equal(SnowSeasonPhase.PrecisionEventSelected, task.RunState.SnowSeasonPhase);
+    }
+
+    [Fact]
+    public async Task PrecisionMemoryConfirmsTheSelectedCard()
+    {
+        // Selecting the card is only step one: the bottom-right 确认/免费 button submits it.
+        var task = new ChaosModeTask();
+        task.RunState.SnowSeasonPhase = SnowSeasonPhase.PrecisionEventSelected;
+        var config = new Dictionary<string, object>
+        {
+            [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason,
+            [ChaosModeConfigSchema.SnowPrecisionMemoryPriorityKey] = "2"
+        };
+        var input = new RecordingInputSink();
+        var ocr = CreateOcr(
+            "选择铭刻的记忆（加工记忆） 记忆：丧失 确认",
+            Line("选择铭刻的记忆（加工记忆）", 510, 90, 520, 38),
+            Line("记忆：丧失", 570, 360, 200, 38),
+            Line("确认", 1310, 850, 70, 34),
+            Line("免费", 1500, 850, 60, 34));
+
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(ocr, input, config),
+            CancellationToken.None));
+
+        var click = Assert.Single(input.Clicks);
+        Assert.InRange(click.Y, 0.92, 0.98);
+        Assert.Equal(SnowSeasonPhase.PrecisionCardConfirmed, task.RunState.SnowSeasonPhase);
+    }
+
+    [Fact]
+    public async Task PrecisionBlankExitOverlayIsClicked()
+    {
+        // The precision step sometimes ends on a "点击空白退出" overlay; it must be dismissed
+        // even though it appears during the snow season.
+        var task = new ChaosModeTask();
+        task.RunState.SnowSeasonPhase = SnowSeasonPhase.PrecisionConfirmPending;
+        var config = new Dictionary<string, object>
+        {
+            [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason
+        };
+        var input = new RecordingInputSink();
+        var ocr = CreateOcr(
+            "点击空白处退出",
+            Line("点击空白处退出", 700, 470, 260, 38));
+
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(ocr, input, config),
+            CancellationToken.None));
+
+        var click = Assert.Single(input.Clicks);
+        Assert.InRange(click.X, 0.48, 0.52);
+    }
+
+    [Fact]
     public async Task SnowMemberSelectionClicksTargetBeforeFooterConfirm()
     {
         var task = new ChaosModeTask();
@@ -303,7 +794,218 @@ public sealed class ChaosSnowSeasonTests
         Assert.Equal(SnowSeasonPhase.None, task.RunState.SnowSeasonPhase);
     }
 
+        [Fact]
+    public async Task SnowCardSelectionWaitLogsOnceForUnchangedPage()
+    {
+        var task = new ChaosModeTask();
+        task.RunState.SnowSeasonPhase = SnowSeasonPhase.PlanCardSelected;
+        var config = new Dictionary<string, object>
+        {
+            [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason
+        };
+        var ocr = CreateOcr(
+            "选择铭刻的记忆",
+            Line("选择铭刻的记忆", 560, 90, 360, 38));
+
+        var firstContext = CreateContext(ocr, new RecordingInputSink(), config);
+        Assert.True(await task.RunOnceAsync(firstContext, CancellationToken.None));
+        Assert.Contains(
+            firstContext.GetRecentLogs(),
+            log => log.Contains("铭刻记忆卡牌已选择", StringComparison.Ordinal));
+
+        var secondContext = CreateContext(ocr, new RecordingInputSink(), config);
+        Assert.True(await task.RunOnceAsync(secondContext, CancellationToken.None));
+        Assert.DoesNotContain(
+            secondContext.GetRecentLogs(),
+            log => log.Contains("铭刻记忆卡牌已选择", StringComparison.Ordinal));
+    }
+
     [Fact]
+    public async Task SnowMemberWaitWithoutInputDoesNotBlockLaterFrame()
+    {
+        var task = new ChaosModeTask();
+        task.RunState.SnowSeasonPhase = SnowSeasonPhase.PlanMemberChoice;
+        var matcher = new StaticFeatureMatcher(
+            new Dictionary<string, IReadOnlyList<FeatureBox>>
+            {
+                ["target_member_large"] = [new FeatureBox("target_member_large", 1200, 350, 50, 50, 0.99)]
+            });
+        var ocr = CreateOcr(
+            "请选择主战员",
+            Line("请选择主战员", 650, 150, 240, 36));
+        var config = new Dictionary<string, object>
+        {
+            [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason
+        };
+
+        var firstInput = new RecordingInputSink();
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(ocr, firstInput, config, matcher),
+            CancellationToken.None));
+        Assert.Single(firstInput.Clicks);
+
+        var waitingInput = new RecordingInputSink();
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(ocr, waitingInput, config, matcher),
+            CancellationToken.None));
+        Assert.Empty(waitingInput.Clicks);
+
+        task.RunState.SnowMemberCandidateClickedAt = DateTimeOffset.Now - TimeSpan.FromSeconds(5);
+        var retryInput = new RecordingInputSink();
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(ocr, retryInput, config, matcher),
+            CancellationToken.None));
+        var retryClick = Assert.Single(retryInput.Clicks);
+        // A matched saved avatar is the only valid target: the fallback list must not be used
+        // (its first entry sits on the card on the left, which the game reads as a long press).
+        Assert.InRange(retryClick.X, 0.75, 0.76);
+    }
+
+    [Fact]
+    public async Task SnowRestWaitsForActivityFlashObservationBeforeResting()
+    {
+        var task = new ChaosModeTask();
+        task.RunState.FlashOrRest = true;
+        var input = new RecordingInputSink();
+        var features = new Dictionary<string, IReadOnlyList<FeatureBox>>();
+        var matcher = new StaticFeatureMatcher(features);
+        var config = new Dictionary<string, object>
+        {
+            [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason,
+            [ChaosModeConfigSchema.RecognitionFallbackWaitRoundsKey] = 2
+        };
+        var ocr = CreateOcr(
+            "休息 免费",
+            Line("休息", 400, 640, 70, 40),
+            Line("免费", 300, 650, 70, 35));
+
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(ocr, input, config, matcher),
+            CancellationToken.None));
+        Assert.Empty(input.Clicks);
+        Assert.Equal(1, task.RunState.SnowRestActivityFlashProbeFrames);
+
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(ocr, input, config, matcher),
+            CancellationToken.None));
+        Assert.Empty(input.Clicks);
+        Assert.Equal(2, task.RunState.SnowRestActivityFlashProbeFrames);
+
+        features["activity_flash"] =
+        [
+            new FeatureBox("activity_flash", 720, 400, 60, 75, 0.99)
+        ];
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(ocr, input, config, matcher),
+            CancellationToken.None));
+
+        var click = Assert.Single(input.Clicks);
+        Assert.InRange(click.X, 0.468, 0.470);
+        Assert.InRange(click.Y, 0.485, 0.487);
+        Assert.Equal(0, task.RunState.SnowRestActivityFlashProbeFrames);
+    }
+
+    [Fact]
+    public async Task SnowRestActivityFlashWaitDoesNotFallThroughToSkip()
+    {
+        var task = new ChaosModeTask();
+        task.RunState.FlashOrRest = true;
+        var input = new RecordingInputSink();
+        var matcher = new StaticFeatureMatcher(new Dictionary<string, IReadOnlyList<FeatureBox>>());
+        var config = new Dictionary<string, object>
+        {
+            [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason,
+            [ChaosModeConfigSchema.RecognitionFallbackWaitRoundsKey] = 2
+        };
+        var ocr = CreateOcr(
+            "休息 免费 跳过",
+            Line("休息", 400, 640, 70, 40),
+            Line("免费", 300, 650, 70, 35),
+            Line("跳过", 1485, 805, 70, 40));
+
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(ocr, input, config, matcher),
+            CancellationToken.None));
+        Assert.Empty(input.Clicks);
+        Assert.Equal(1, task.RunState.SnowRestActivityFlashProbeFrames);
+    }
+
+    [Fact]
+    public async Task ShopEntryTransitionBlocksGenericSkipBeforeShopPageIsReady()
+    {
+        var task = new ChaosModeTask();
+        task.RunState.Shop = true;
+        var input = new RecordingInputSink();
+        var config = new Dictionary<string, object>();
+        var entryOcr = CreateOcr(
+            "德朗商店",
+            Line("德朗商店", 536, 104, 80, 40));
+
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(entryOcr, input, config),
+            CancellationToken.None));
+        var entryClick = Assert.Single(input.Clicks);
+        Assert.InRange(entryClick.X, 0.359, 0.361);
+        Assert.InRange(entryClick.Y, 0.137, 0.139);
+        Assert.True(task.RunState.AwaitingShopEntry);
+
+        var skipInput = new RecordingInputSink();
+        await task.RunOnceAsync(
+            CreateContext(
+                CreateOcr("跳过", Line("跳过", 1485, 805, 70, 40)),
+                skipInput,
+                config),
+            CancellationToken.None);
+        Assert.Empty(skipInput.Clicks);
+        Assert.True(task.RunState.AwaitingShopEntry);
+
+        var shopInput = new RecordingInputSink();
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(
+                CreateOcr(
+                    "德朗商店 移除卡牌 免费",
+                    Line("移除卡牌", 1120, 215, 120, 40),
+                    Line("免费", 100, 830, 70, 35)),
+                shopInput,
+                config),
+            CancellationToken.None));
+        Assert.False(task.RunState.AwaitingShopEntry);
+    }
+
+    [Fact]
+    public async Task SnowActivityFlashClicksOnceWhileShopPageRemainsVisible()
+    {
+        var task = new ChaosModeTask();
+        var input = new RecordingInputSink();
+        var config = new Dictionary<string, object>
+        {
+            [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason
+        };
+        var ocr = CreateOcr(
+            "德朗商店 移除卡牌",
+            Line("移除卡牌", 1120, 215, 120, 40));
+        var matcher = new StaticFeatureMatcher(
+            new Dictionary<string, IReadOnlyList<FeatureBox>>
+            {
+                ["activity_flash"] =
+                [
+                    new FeatureBox("activity_flash", 720, 400, 60, 75, 0.99)
+                ]
+            });
+
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(ocr, input, config, matcher),
+            CancellationToken.None));
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(ocr, input, config, matcher),
+            CancellationToken.None));
+
+        var click = Assert.Single(input.Clicks);
+        Assert.InRange(click.X, 0.468, 0.470);
+        Assert.InRange(click.Y, 0.485, 0.487);
+    }
+
+[Fact]
     public async Task SnowMemoryEndClicksGoToMemoryEndAndOldPhaseDoesNotClaimUnrelatedFrame()
     {
         var task = new ChaosModeTask();

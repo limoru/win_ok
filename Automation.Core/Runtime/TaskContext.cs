@@ -114,6 +114,32 @@ public sealed class TaskContext
     public ValueTask<FrameLease> GetLatestFrameAsync(CancellationToken cancellationToken = default)
         => Frames.GetLatestAsync(cancellationToken);
 
+    /// <summary>
+    /// Peek at the newest captured frame without consuming the source. Returns null when the
+    /// source cannot peek (test doubles, unsupported providers) — callers must treat null as
+    /// "cannot verify" and continue, never as "the screen changed".
+    /// </summary>
+    /// <summary>
+    /// 主动抓一帧当前画面（消费者独占模型用）。只有真实帧源提供该能力，测试替身返回 null。
+    /// </summary>
+    public async ValueTask<FrameLease?> CaptureFrameNowAsync(
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+        => Frames is IFrameSourceCaptureNow captureNow
+            ? await captureNow.CaptureNowAsync(timeout, cancellationToken).ConfigureAwait(false)
+            : null;
+    public FrameLease? TryPeekLatestFrame()
+        => Frames is IFrameSourceSnapshot snapshot ? snapshot.TryPeekLatest() : null;
+
+    /// <summary>
+    /// 非阻塞取一张"比 afterSequence 新、且在最后一次输入之后拍摄"的缓存帧。
+    /// 拿不到就返回 null，调用方再去主动抓帧；测试替身不支持该能力时同样返回 null。
+    /// </summary>
+    public FrameLease? TryTakeFreshFrame(long afterSequence)
+        => Frames is IFrameSourceFreshFrame fresh
+            ? fresh.TryTakeFresh(afterSequence, GetMinimumNextFrameCapturedAt())
+            : null;
+
     public async ValueTask<FrameLease> GetNextFrameAsync(
         long afterSequence,
         TimeSpan timeout,

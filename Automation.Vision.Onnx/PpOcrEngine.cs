@@ -1,12 +1,14 @@
+using System.Diagnostics;
 using Automation.Core.Frames;
 using Automation.Core.Vision;
 
 namespace Automation.Vision.Onnx;
 
-public sealed class PpOcrEngine : IDisposable, IOcrProvider
+public sealed class PpOcrEngine : IDisposable, IOcrProvider, IOcrDiagnosticsProvider
 {
     private readonly PpOcrDetector _detector;
     private readonly PpOcrRecognizer _recognizer;
+    private volatile OcrCallStats _lastCall = OcrCallStats.Empty;
 
     private PpOcrEngine(
         PpOcrDetector detector,
@@ -19,6 +21,10 @@ public sealed class PpOcrEngine : IDisposable, IOcrProvider
     }
 
     public string ModelDirectory { get; }
+
+    public string RuntimeConfiguration => OcrRuntimeOptions.Describe();
+
+    public OcrCallStats LastCall => _lastCall;
 
     public static bool TryCreateDefault(out PpOcrEngine? engine, out string status)
     {
@@ -56,27 +62,47 @@ public sealed class PpOcrEngine : IDisposable, IOcrProvider
     public OcrFrameResult Recognize(BgraFrame frame)
     {
         ArgumentNullException.ThrowIfNull(frame);
+        var started = Stopwatch.GetTimestamp();
 
+        var detectStarted = Stopwatch.GetTimestamp();
         var boxes = MergeNearbyBoxes(_detector.Detect(frame));
+        var detectMs = Stopwatch.GetElapsedTime(detectStarted).TotalMilliseconds;
+
+        var recognizeStarted = Stopwatch.GetTimestamp();
         var lines = new List<OcrTextLine>(boxes.Count);
-        foreach (var box in boxes)
+        var batched = false;
+        if (boxes.Count > 0)
         {
-            var lineFrame = CropWithPadding(frame, box.Bounds);
-            var recognized = _recognizer.Recognize(lineFrame);
-            if (string.IsNullOrWhiteSpace(recognized.Text))
+            var crops = new BgraFrame[boxes.Count];
+            for (var index = 0; index < boxes.Count; index++)
             {
-                continue;
+                crops[index] = CropWithPadding(frame, boxes[index].Bounds);
             }
 
-            lines.Add(new OcrTextLine(
-                recognized.Text,
-                recognized.Score,
-                new OcrTextRegion(
-                    box.Bounds.X,
-                    box.Bounds.Y,
-                    box.Bounds.Width,
-                    box.Bounds.Height)));
+            var recognizedLines = _recognizer.RecognizeBatch(crops);
+            batched = crops.Length > 1 && _recognizer.BatchSupported;
+
+            for (var index = 0; index < crops.Length; index++)
+            {
+                var recognized = recognizedLines[index];
+                if (string.IsNullOrWhiteSpace(recognized.Text))
+                {
+                    continue;
+                }
+
+                var bounds = boxes[index].Bounds;
+                lines.Add(new OcrTextLine(
+                    recognized.Text,
+                    recognized.Score,
+                    new OcrTextRegion(
+                        bounds.X,
+                        bounds.Y,
+                        bounds.Width,
+                        bounds.Height)));
+            }
         }
+
+        var recognizeMs = Stopwatch.GetElapsedTime(recognizeStarted).TotalMilliseconds;
 
         if (lines.Count == 0)
         {
@@ -95,6 +121,14 @@ public sealed class PpOcrEngine : IDisposable, IOcrProvider
         var score = weight == 0
             ? 0
             : lines.Sum(line => line.Score * Math.Max(1, line.Text.Length)) / weight;
+
+        _lastCall = new OcrCallStats(
+            detectMs,
+            boxes.Count,
+            recognizeMs,
+            lines.Count,
+            batched,
+            Stopwatch.GetElapsedTime(started).TotalMilliseconds);
 
         return new OcrFrameResult(text, score, lines);
     }

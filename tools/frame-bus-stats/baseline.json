@@ -1,0 +1,576 @@
+{
+  "source": {
+    "log_dir": "D:\\work\\win_ok\\Kes.Gui\\bin\\Debug\\net9.0-windows10.0.19041.0\\logs",
+    "technical_lines": 5035,
+    "performance_lines": 488,
+    "branch_lines": 200
+  },
+  "counters": {
+    "frames_routed": 1063,
+    "actions": 246,
+    "suppressed_by_action_boundary": 463,
+    "frame_wait_timeouts": 67,
+    "no_consumer_errors": 76,
+    "frames_probe_miss": 1,
+    "probe_miss": 1,
+    "runs": 12
+  },
+  "cadence": {
+    "frames_processed": 1064,
+    "interval_ms": {
+      "p50": 1103.5,
+      "p90": 1968.7,
+      "p99": 2308.3500000000004,
+      "max": 3165.0,
+      "mean": 1276.009505703422
+    },
+    "frames_skipped_between_processed": {
+      "total": 631,
+      "mean": 0.5998098859315589,
+      "p90": 2.0,
+      "max": 3,
+      "share_of_captured": 0.3722713864306785
+    }
+  },
+  "performance": {
+    "n": 488,
+    "note": "ReportSlowFrame filters (ocr>=300 or route>=300 or total>=800) and rate-limits to 1/2s, so this is a slow-frame-biased sample.",
+    "ocr_ms": {
+      "p50": 658.5,
+      "p90": 1728.9,
+      "p99": 1983.17,
+      "mean": 824.0655737704918,
+      "max": 2457.0
+    },
+    "route_ms": {
+      "p50": 311.0,
+      "p90": 1259.3,
+      "p99": 1422.4699999999998,
+      "mean": 563.4344262295082,
+      "max": 1646.0
+    },
+    "wait_ms": {
+      "p50": 0.0,
+      "p90": 131.3,
+      "max": 256.0
+    },
+    "total_ms": {
+      "p50": 1408.0,
+      "p90": 2075.6,
+      "p99": 2460.4300000000003,
+      "mean": 1422.717213114754,
+      "max": 3162.0
+    },
+    "share": {
+      "ocr": 0.5792195147244796,
+      "route": 0.3960269975197541,
+      "wait": 0.018933119780609145
+    }
+  },
+  "page_states": {
+    "epochs": 208,
+    "frames": 1064,
+    "epoch_seconds": {
+      "mean": 5.408336538461539,
+      "p50": 1.634,
+      "p90": 7.0109,
+      "max": 144.664,
+      "total": 1124.934
+    },
+    "frames_per_epoch": {
+      "mean": 5.115384615384615,
+      "p50": 2.0,
+      "p90": 6.0,
+      "p99": 60.16000000000008,
+      "max": 140
+    },
+    "repeat_frames": 856,
+    "repeat_share": 0.8045112781954887,
+    "epochs_per_route": {
+      "none": 53,
+      "close-page": 20,
+      "route-selection": 16,
+      "event-task": 12,
+      "obtain-reward": 12,
+      "rest": 12,
+      "battle-auto-check": 10,
+      "equipment": 9,
+      "continue": 8,
+      "shared-confirmation": 7,
+      "flash-effect": 7,
+      "shop": 7,
+      "boss-equipment-reward": 6,
+      "select-card": 5,
+      "remove": 3,
+      "snow-season": 3,
+      "confirm": 3,
+      "card-reward": 3,
+      "copy-member": 2,
+      "copy-card-choice": 2,
+      "card-assign": 2,
+      "leave": 2,
+      "enter": 1,
+      "settlement": 1,
+      "chaos-reward-settlement": 1,
+      "<probe-miss>": 1
+    },
+    "frames_per_route": {
+      "rest": 241,
+      "event-task": 197,
+      "none": 100,
+      "select-card": 77,
+      "battle-auto-check": 63,
+      "route-selection": 62,
+      "close-page": 53,
+      "equipment": 44,
+      "copy-member": 44,
+      "obtain-reward": 40,
+      "continue": 28,
+      "flash-effect": 25,
+      "boss-equipment-reward": 20,
+      "shared-confirmation": 17,
+      "shop": 11,
+      "confirm": 10,
+      "snow-season": 6,
+      "card-assign": 5,
+      "card-reward": 4,
+      "leave": 4,
+      "settlement": 4,
+      "remove": 3,
+      "copy-card-choice": 3,
+      "enter": 1,
+      "chaos-reward-settlement": 1,
+      "<probe-miss>": 1
+    },
+    "longest_epochs": [
+      {
+        "route": "event-task",
+        "frames": 140,
+        "first_seq": 109,
+        "last_seq": 280,
+        "seconds": 138.248
+      },
+      {
+        "route": "select-card",
+        "frames": 70,
+        "first_seq": 82,
+        "last_seq": 263,
+        "seconds": 144.664
+      },
+      {
+        "route": "rest",
+        "frames": 61,
+        "first_seq": 41,
+        "last_seq": 172,
+        "seconds": 103.79
+      },
+      {
+        "route": "rest",
+        "frames": 49,
+        "first_seq": 15,
+        "last_seq": 117,
+        "seconds": 80.751
+      },
+      {
+        "route": "rest",
+        "frames": 45,
+        "first_seq": 328,
+        "last_seq": 429,
+        "seconds": 81.56
+      },
+      {
+        "route": "rest",
+        "frames": 42,
+        "first_seq": 1,
+        "last_seq": 92,
+        "seconds": 72.15
+      },
+      {
+        "route": "copy-member",
+        "frames": 33,
+        "first_seq": 23,
+        "last_seq": 55,
+        "seconds": 24.988
+      },
+      {
+        "route": "none",
+        "frames": 22,
+        "first_seq": 13,
+        "last_seq": 34,
+        "seconds": 16.702
+      }
+    ]
+  },
+  "ocr_efficiency": {
+    "frames": 1064,
+    "productive_frames_first_of_state": 208,
+    "productive_share": 0.19548872180451127,
+    "unproductive_frames": 856,
+    "unproductive_share": 0.8045112781954887,
+    "strict_no_decision_frames": 563,
+    "strict_no_decision_share": 0.5291353383458647,
+    "estimated_wasted_ocr_seconds": {
+      "strict": 370.7355,
+      "loose": 563.676
+    },
+    "breakdown": {
+      "route_none_no_consumer": 100,
+      "probe_miss_no_full_ocr": 1,
+      "action_boundary_suppressed": 463,
+      "consumer_rejected": 0,
+      "repeat_state_frames": 856
+    }
+  },
+  "branch": {
+    "samples": 200,
+    "capture_delay_ms": {
+      "p50": 490.7195,
+      "p90": 810.0910200000001,
+      "mean": 482.58142449999997,
+      "max": 1335.4995
+    },
+    "capture_delay_same_consumer_ms": {
+      "n": 125,
+      "p50": 413.3337,
+      "p90": 807.1181799999999
+    },
+    "capture_delay_changed_consumer_ms": {
+      "n": 75,
+      "p50": 573.4985,
+      "p90": 810.1441199999999
+    },
+    "frame_delta": {
+      "p50": 3.0,
+      "p90": 5.0,
+      "max": 6
+    },
+    "same_consumer_share": 0.625,
+    "qualified_branches": 36,
+    "top_transitions": [
+      {
+        "transition": "select-card->select-card",
+        "n": 35,
+        "p50_delay_ms": 694.2727
+      },
+      {
+        "transition": "copy-member->copy-member",
+        "n": 12,
+        "p50_delay_ms": 357.2246
+      },
+      {
+        "transition": "event-task->event-task",
+        "n": 11,
+        "p50_delay_ms": 359.4506
+      },
+      {
+        "transition": "route-selection->route-selection",
+        "n": 11,
+        "p50_delay_ms": 345.2907
+      },
+      {
+        "transition": "equipment->equipment",
+        "n": 9,
+        "p50_delay_ms": 155.8423
+      },
+      {
+        "transition": "rest->rest",
+        "n": 9,
+        "p50_delay_ms": 468.7288
+      },
+      {
+        "transition": "close-page->close-page",
+        "n": 8,
+        "p50_delay_ms": 506.4293
+      },
+      {
+        "transition": "close-page->none",
+        "n": 8,
+        "p50_delay_ms": 233.79395
+      },
+      {
+        "transition": "obtain-reward->obtain-reward",
+        "n": 7,
+        "p50_delay_ms": 123.7879
+      },
+      {
+        "transition": "obtain-reward->close-page",
+        "n": 6,
+        "p50_delay_ms": 635.7067
+      },
+      {
+        "transition": "flash-effect->flash-effect",
+        "n": 6,
+        "p50_delay_ms": 324.77075
+      },
+      {
+        "transition": "continue->continue",
+        "n": 5,
+        "p50_delay_ms": 374.0572
+      }
+    ]
+  },
+  "throughput": {
+    "actions": 246,
+    "frames": 1064,
+    "ocr_per_action": 4.32520325203252,
+    "actions_per_minute_active": 13.12076975182544,
+    "seconds_between_actions": {
+      "p50": 3.191,
+      "p90": 5.308400000000001,
+      "mean": 3.7272320675105486
+    },
+    "active_seconds": 1124.934,
+    "suppressed_by_route": {
+      "event-task": 171,
+      "select-card": 69,
+      "rest": 48,
+      "route-selection": 45,
+      "close-page": 34,
+      "obtain-reward": 27,
+      "continue": 19,
+      "flash-effect": 18,
+      "boss-equipment-reward": 13,
+      "snow-season": 3,
+      "confirm": 3,
+      "card-assign": 3,
+      "shop": 3,
+      "leave": 3,
+      "settlement": 3,
+      "card-reward": 1
+    },
+    "per_route": [
+      {
+        "route": "rest",
+        "frames": 241,
+        "actions": 14,
+        "frames_per_action": 17.214285714285715
+      },
+      {
+        "route": "event-task",
+        "frames": 197,
+        "actions": 35,
+        "frames_per_action": 5.628571428571429
+      },
+      {
+        "route": "none",
+        "frames": 100,
+        "actions": 0,
+        "frames_per_action": null
+      },
+      {
+        "route": "select-card",
+        "frames": 77,
+        "actions": 39,
+        "frames_per_action": 1.9743589743589745
+      },
+      {
+        "route": "battle-auto-check",
+        "frames": 63,
+        "actions": 0,
+        "frames_per_action": null
+      },
+      {
+        "route": "route-selection",
+        "frames": 62,
+        "actions": 19,
+        "frames_per_action": 3.263157894736842
+      },
+      {
+        "route": "close-page",
+        "frames": 53,
+        "actions": 27,
+        "frames_per_action": 1.962962962962963
+      },
+      {
+        "route": "equipment",
+        "frames": 44,
+        "actions": 22,
+        "frames_per_action": 2.0
+      },
+      {
+        "route": "copy-member",
+        "frames": 44,
+        "actions": 14,
+        "frames_per_action": 3.142857142857143
+      },
+      {
+        "route": "obtain-reward",
+        "frames": 40,
+        "actions": 18,
+        "frames_per_action": 2.2222222222222223
+      },
+      {
+        "route": "continue",
+        "frames": 28,
+        "actions": 9,
+        "frames_per_action": 3.111111111111111
+      },
+      {
+        "route": "flash-effect",
+        "frames": 25,
+        "actions": 10,
+        "frames_per_action": 2.5
+      },
+      {
+        "route": "boss-equipment-reward",
+        "frames": 20,
+        "actions": 7,
+        "frames_per_action": 2.857142857142857
+      },
+      {
+        "route": "shared-confirmation",
+        "frames": 17,
+        "actions": 7,
+        "frames_per_action": 2.4285714285714284
+      },
+      {
+        "route": "shop",
+        "frames": 11,
+        "actions": 6,
+        "frames_per_action": 1.8333333333333333
+      },
+      {
+        "route": "confirm",
+        "frames": 10,
+        "actions": 5,
+        "frames_per_action": 2.0
+      },
+      {
+        "route": "snow-season",
+        "frames": 6,
+        "actions": 2,
+        "frames_per_action": 3.0
+      },
+      {
+        "route": "card-assign",
+        "frames": 5,
+        "actions": 2,
+        "frames_per_action": 2.5
+      },
+      {
+        "route": "card-reward",
+        "frames": 4,
+        "actions": 1,
+        "frames_per_action": 4.0
+      },
+      {
+        "route": "leave",
+        "frames": 4,
+        "actions": 1,
+        "frames_per_action": 4.0
+      },
+      {
+        "route": "settlement",
+        "frames": 4,
+        "actions": 1,
+        "frames_per_action": 4.0
+      },
+      {
+        "route": "remove",
+        "frames": 3,
+        "actions": 3,
+        "frames_per_action": 1.0
+      },
+      {
+        "route": "copy-card-choice",
+        "frames": 3,
+        "actions": 2,
+        "frames_per_action": 1.5
+      },
+      {
+        "route": "enter",
+        "frames": 1,
+        "actions": 1,
+        "frames_per_action": 1.0
+      },
+      {
+        "route": "chaos-reward-settlement",
+        "frames": 1,
+        "actions": 1,
+        "frames_per_action": 1.0
+      }
+    ]
+  },
+  "change": {
+    "pairs": 0,
+    "same_route_pairs": 0,
+    "changed_route_pairs": 0,
+    "mae_same_route": {
+      "p50": NaN,
+      "p90": NaN,
+      "max": null
+    },
+    "mae_changed_route": {
+      "p50": NaN,
+      "p90": NaN,
+      "max": null
+    },
+    "calibration": [
+      {
+        "threshold": 0.5,
+        "skip_same_route": 0,
+        "skip_changed_route": 0,
+        "ocr_saved_share": 0,
+        "miss_rate_on_change": 0
+      },
+      {
+        "threshold": 1,
+        "skip_same_route": 0,
+        "skip_changed_route": 0,
+        "ocr_saved_share": 0,
+        "miss_rate_on_change": 0
+      },
+      {
+        "threshold": 2,
+        "skip_same_route": 0,
+        "skip_changed_route": 0,
+        "ocr_saved_share": 0,
+        "miss_rate_on_change": 0
+      },
+      {
+        "threshold": 3,
+        "skip_same_route": 0,
+        "skip_changed_route": 0,
+        "ocr_saved_share": 0,
+        "miss_rate_on_change": 0
+      },
+      {
+        "threshold": 5,
+        "skip_same_route": 0,
+        "skip_changed_route": 0,
+        "ocr_saved_share": 0,
+        "miss_rate_on_change": 0
+      },
+      {
+        "threshold": 8,
+        "skip_same_route": 0,
+        "skip_changed_route": 0,
+        "ocr_saved_share": 0,
+        "miss_rate_on_change": 0
+      },
+      {
+        "threshold": 12,
+        "skip_same_route": 0,
+        "skip_changed_route": 0,
+        "ocr_saved_share": 0,
+        "miss_rate_on_change": 0
+      },
+      {
+        "threshold": 20,
+        "skip_same_route": 0,
+        "skip_changed_route": 0,
+        "ocr_saved_share": 0,
+        "miss_rate_on_change": 0
+      }
+    ],
+    "det_ms": {
+      "p50": NaN,
+      "p90": NaN
+    },
+    "rec_ms": {
+      "p50": NaN,
+      "p90": NaN
+    },
+    "batched_share": 0.0
+  }
+}

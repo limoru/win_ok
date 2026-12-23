@@ -1,0 +1,404 @@
+{
+  "source": {
+    "log_dir": "D:\\work\\win_ok\\Kes.Gui\\bin\\Debug\\net9.0-windows10.0.19041.0\\logs-run6-training",
+    "technical_lines": 154,
+    "performance_lines": 20,
+    "branch_lines": 8
+  },
+  "counters": {
+    "frames_new_format": 43,
+    "actions": 9,
+    "no_consumer_errors": 6,
+    "suppress_runs_finished": 14,
+    "suppress_summaries": 14,
+    "runs": 1
+  },
+  "cadence": {
+    "frames_processed": 0,
+    "interval_ms": {
+      "p50": 1116.5,
+      "p90": 1826.9999999999995,
+      "p99": 2045.9099999999999,
+      "max": 2066.0,
+      "mean": 1168.8333333333333
+    },
+    "frames_skipped_between_processed": {
+      "total": 19,
+      "mean": 0.4523809523809524,
+      "p90": 1.0,
+      "max": 2,
+      "share_of_captured": 0.3064516129032258
+    }
+  },
+  "performance": {
+    "n": 20,
+    "note": "ReportSlowFrame filters (ocr>=300 or route>=300 or total>=800) and rate-limits to 1/2s, so this is a slow-frame-biased sample.",
+    "ocr_ms": {
+      "p50": 856.5,
+      "p90": 1049.7,
+      "p99": 1072.1999999999998,
+      "mean": 809.15,
+      "max": 1076.0
+    },
+    "route_ms": {
+      "p50": 318.0,
+      "p90": 1099.3000000000002,
+      "p99": 1178.32,
+      "mean": 472.3,
+      "max": 1192.0
+    },
+    "wait_ms": {
+      "p50": 0.0,
+      "p90": 9.500000000000135,
+      "max": 244.0
+    },
+    "total_ms": {
+      "p50": 1254.0,
+      "p90": 2013.3999999999999,
+      "p99": 2056.69,
+      "mean": 1300.25,
+      "max": 2066.0
+    },
+    "share": {
+      "ocr": 0.6223034031916939,
+      "route": 0.363237838877139,
+      "wait": 0.013035954624110748
+    }
+  },
+  "page_states": {
+    "epochs": 9,
+    "frames": 43,
+    "epoch_seconds": {
+      "mean": 4.266777777777778,
+      "p50": 3.514,
+      "p90": 5.985600000000002,
+      "max": 11.588,
+      "total": 38.400999999999996
+    },
+    "frames_per_epoch": {
+      "mean": 4.777777777777778,
+      "p50": 4.0,
+      "p90": 7.200000000000001,
+      "p99": 11.52,
+      "max": 12
+    },
+    "repeat_frames": 34,
+    "repeat_share": 0.7906976744186046,
+    "epochs_per_route": {
+      "none": 2,
+      "battle-auto-check": 1,
+      "flash-effect": 1,
+      "continue": 1,
+      "route-selection": 1,
+      "rest": 1,
+      "shared-confirmation": 1,
+      "card-reward": 1
+    },
+    "frames_per_route": {
+      "none": 15,
+      "route-selection": 6,
+      "flash-effect": 5,
+      "continue": 5,
+      "battle-auto-check": 4,
+      "shared-confirmation": 3,
+      "card-reward": 3,
+      "rest": 2
+    },
+    "longest_epochs": [
+      {
+        "route": "none",
+        "frames": 12,
+        "first_seq": 19,
+        "last_seq": 34,
+        "seconds": 11.588
+      },
+      {
+        "route": "route-selection",
+        "frames": 6,
+        "first_seq": 40,
+        "last_seq": 45,
+        "seconds": 4.585
+      },
+      {
+        "route": "flash-effect",
+        "frames": 5,
+        "first_seq": 12,
+        "last_seq": 17,
+        "seconds": 4.477
+      },
+      {
+        "route": "continue",
+        "frames": 5,
+        "first_seq": 35,
+        "last_seq": 39,
+        "seconds": 3.147
+      },
+      {
+        "route": "battle-auto-check",
+        "frames": 4,
+        "first_seq": 1,
+        "last_seq": 5,
+        "seconds": 3.514
+      },
+      {
+        "route": "none",
+        "frames": 3,
+        "first_seq": 7,
+        "last_seq": 10,
+        "seconds": 2.667
+      },
+      {
+        "route": "shared-confirmation",
+        "frames": 3,
+        "first_seq": 51,
+        "last_seq": 56,
+        "seconds": 4.083
+      },
+      {
+        "route": "card-reward",
+        "frames": 3,
+        "first_seq": 59,
+        "last_seq": 62,
+        "seconds": 2.481
+      }
+    ]
+  },
+  "ocr_efficiency": {
+    "frames": 43,
+    "productive_frames_first_of_state": 9,
+    "productive_share": 0.20930232558139536,
+    "unproductive_frames": 34,
+    "unproductive_share": 0.7906976744186046,
+    "strict_no_decision_frames": 15,
+    "strict_no_decision_share": 0.3488372093023256,
+    "estimated_wasted_ocr_seconds": {
+      "strict": 12.8475,
+      "loose": 29.121
+    },
+    "breakdown": {
+      "route_none_no_consumer": 15,
+      "probe_miss_no_full_ocr": 0,
+      "action_boundary_suppressed": 0,
+      "consumer_rejected": 0,
+      "repeat_state_frames": 34
+    }
+  },
+  "branch": {
+    "samples": 8,
+    "capture_delay_ms": {
+      "p50": 347.38605,
+      "p90": 778.4718899999999,
+      "mean": 392.826475,
+      "max": 850.8031
+    },
+    "capture_delay_same_consumer_ms": {
+      "n": 5,
+      "p50": 170.8156,
+      "p90": 602.70102
+    },
+    "capture_delay_changed_consumer_ms": {
+      "n": 3,
+      "p50": 523.6076,
+      "p90": 702.69976
+    },
+    "frame_delta": {
+      "p50": 3.5,
+      "p90": 5.0,
+      "max": 5
+    },
+    "same_consumer_share": 0.625,
+    "qualified_branches": 0,
+    "top_transitions": [
+      {
+        "transition": "battle-auto-check->battle-auto-check",
+        "n": 1,
+        "p50_delay_ms": 230.5479
+      },
+      {
+        "transition": "flash-effect->flash-effect",
+        "n": 1,
+        "p50_delay_ms": 139.6563
+      },
+      {
+        "transition": "flash-effect->none",
+        "n": 1,
+        "p50_delay_ms": 523.6076
+      },
+      {
+        "transition": "continue->continue",
+        "n": 1,
+        "p50_delay_ms": 15.4843
+      },
+      {
+        "transition": "route-selection->route-selection",
+        "n": 1,
+        "p50_delay_ms": 170.8156
+      },
+      {
+        "transition": "route-selection->rest",
+        "n": 1,
+        "p50_delay_ms": 464.2242
+      },
+      {
+        "transition": "shared-confirmation->shared-confirmation",
+        "n": 1,
+        "p50_delay_ms": 850.8031
+      },
+      {
+        "transition": "shared-confirmation->card-reward",
+        "n": 1,
+        "p50_delay_ms": 747.4728
+      }
+    ]
+  },
+  "throughput": {
+    "actions": 9,
+    "frames": 43,
+    "ocr_per_action": 4.777777777777778,
+    "actions_per_minute_active": 14.062133798598996,
+    "seconds_between_actions": {
+      "p50": 4.656,
+      "p90": 10.2076,
+      "mean": 6.023875
+    },
+    "active_seconds": 38.400999999999996,
+    "suppressed_by_route": {
+      "route-selection": 5,
+      "flash-effect": 4,
+      "continue": 4,
+      "card-reward": 1
+    },
+    "per_route": [
+      {
+        "route": "none",
+        "frames": 15,
+        "actions": 0,
+        "frames_per_action": null
+      },
+      {
+        "route": "route-selection",
+        "frames": 6,
+        "actions": 2,
+        "frames_per_action": 3.0
+      },
+      {
+        "route": "flash-effect",
+        "frames": 5,
+        "actions": 2,
+        "frames_per_action": 2.5
+      },
+      {
+        "route": "continue",
+        "frames": 5,
+        "actions": 1,
+        "frames_per_action": 5.0
+      },
+      {
+        "route": "battle-auto-check",
+        "frames": 4,
+        "actions": 1,
+        "frames_per_action": 4.0
+      },
+      {
+        "route": "shared-confirmation",
+        "frames": 3,
+        "actions": 2,
+        "frames_per_action": 1.5
+      },
+      {
+        "route": "card-reward",
+        "frames": 3,
+        "actions": 1,
+        "frames_per_action": 3.0
+      },
+      {
+        "route": "rest",
+        "frames": 2,
+        "actions": 0,
+        "frames_per_action": null
+      }
+    ]
+  },
+  "change": {
+    "pairs": 42,
+    "same_route_pairs": 34,
+    "changed_route_pairs": 8,
+    "mae_same_route": {
+      "p50": 5.2,
+      "p90": 59.66,
+      "max": 97.5
+    },
+    "mae_changed_route": {
+      "p50": 42.3,
+      "p90": 66.73,
+      "max": 68.9
+    },
+    "calibration": [
+      {
+        "threshold": 0.5,
+        "skip_same_route": 7,
+        "skip_changed_route": 0,
+        "ocr_saved_share": 0.16666666666666666,
+        "miss_rate_on_change": 0.0
+      },
+      {
+        "threshold": 1,
+        "skip_same_route": 7,
+        "skip_changed_route": 0,
+        "ocr_saved_share": 0.16666666666666666,
+        "miss_rate_on_change": 0.0
+      },
+      {
+        "threshold": 2,
+        "skip_same_route": 9,
+        "skip_changed_route": 0,
+        "ocr_saved_share": 0.21428571428571427,
+        "miss_rate_on_change": 0.0
+      },
+      {
+        "threshold": 3,
+        "skip_same_route": 11,
+        "skip_changed_route": 0,
+        "ocr_saved_share": 0.2619047619047619,
+        "miss_rate_on_change": 0.0
+      },
+      {
+        "threshold": 5,
+        "skip_same_route": 16,
+        "skip_changed_route": 0,
+        "ocr_saved_share": 0.38095238095238093,
+        "miss_rate_on_change": 0.0
+      },
+      {
+        "threshold": 8,
+        "skip_same_route": 20,
+        "skip_changed_route": 1,
+        "ocr_saved_share": 0.5,
+        "miss_rate_on_change": 0.125
+      },
+      {
+        "threshold": 12,
+        "skip_same_route": 21,
+        "skip_changed_route": 1,
+        "ocr_saved_share": 0.5238095238095238,
+        "miss_rate_on_change": 0.125
+      },
+      {
+        "threshold": 20,
+        "skip_same_route": 21,
+        "skip_changed_route": 1,
+        "ocr_saved_share": 0.5238095238095238,
+        "miss_rate_on_change": 0.125
+      }
+    ],
+    "det_ms": {
+      "p50": 108.0,
+      "p90": 125.80000000000001
+    },
+    "rec_ms": {
+      "p50": 684.0,
+      "p90": 920.0
+    },
+    "batched_share": 0.0
+  }
+}

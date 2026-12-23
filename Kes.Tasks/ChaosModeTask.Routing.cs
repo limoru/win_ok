@@ -7,17 +7,63 @@ namespace Kes.Tasks;
 
 public sealed partial class ChaosModeTask
 {
-    private static FrameRoute<ChaosModePage>[] CreateFrameRoutes() =>
+    /// <summary>
+    /// All routes: feature contributions (discovered by <see cref="ChaosFeatureRoutesAttribute"/>)
+    /// plus the legacy table below. The router sorts by priority, so concatenation order does not
+    /// matter as long as priorities stay unique per feature.
+    /// </summary>
+    private static FrameRoute<ChaosModePage>[] CreateFrameRoutes()
+        => [.. CollectFeatureRoutes(), .. LegacyFrameRoutes()];
+
+    /// <summary>
+    /// Invokes every <see cref="ChaosFeatureRoutesAttribute"/> method and flattens the result.
+    /// Reflection keeps the registry open: a new feature only adds its own file and a method.
+    /// </summary>
+    private static FrameRoute<ChaosModePage>[] CollectFeatureRoutes()
+    {
+        var routes = new List<FrameRoute<ChaosModePage>>();
+        var methods = typeof(ChaosModeTask)
+            .GetMethods(
+                System.Reflection.BindingFlags.Static
+                | System.Reflection.BindingFlags.Public
+                | System.Reflection.BindingFlags.NonPublic
+                | System.Reflection.BindingFlags.DeclaredOnly)
+            .Where(method => method.GetCustomAttributes(
+                typeof(ChaosFeatureRoutesAttribute),
+                inherit: false).Length > 0)
+            .OrderBy(method => method.MetadataToken)
+            .ToArray();
+        foreach (var method in methods)
+        {
+            if (method.Invoke(null, null) is FrameRoute<ChaosModePage>[] contributed)
+            {
+                routes.AddRange(contributed);
+            }
+        }
+
+        return routes.ToArray();
+    }
+
+    /// <summary>
+    /// 路由顺序规则：具体页面（卡牌奖励、选卡、装备、雪季…）优先级高；只有"通用兜底"才排在
+    /// 最后（shared-confirmation 600、confirm 601）。这样任何通用按钮判定都不会抢走专用页面，
+    /// 专用页面处理不了时才会落到兜底/错误处理。
+    /// </summary>
+    private static FrameRoute<ChaosModePage>[] LegacyFrameRoutes() =>
     [
         Route(ClosePageConsumerId, 5,
-            page => FindTextAnywhere(page, GameText(page, "点击屏幕")) is not null,
+            page => (FindTextAnywhere(page, GameText(page, "点击屏幕")) is not null
+                     && !IsSnowSeasonPage(page))
+                    // 精密加工记忆 may end on a "点击空白退出" overlay, including during the
+                    // snow season, so that variant is matched regardless of the season.
+                    || FindTextAnywhere(page, GameText(page, "点击空白")) is not null,
             HandleClosePageAsync,
             allowFallbackWhenUnhandled: false,
             actionRetryAfterFrames: GetActionRetryAfterFrames,
             isPriorityOverlay: true),
-        Route("snow-season", 8, IsSnowSeasonPage, HandleSnowSeasonAsync,
-            actionRetryAfterFrames: GetActionRetryAfterFrames),
+        
         Route("route-selection", 10, IsRouteSelectionPage, HandleRouteSelectionActionAsync),
+        
         Route("refine-equipment-credit", 20,
             page => HasContainedTextAtPoint(page, 0.598, 0.635, "以信用点接收"),
             HandleRefineEquipmentCreditAsync),
@@ -32,36 +78,25 @@ public sealed partial class ChaosModeTask
             page => FindCenterConfirmation(page) is not null,
             HandleSharedConfirmationAsync,
             useActionBoundary: false),
-        Route("confirm", 56, ShouldHandleConfirmButton, HandleConfirmAsync,
+        Route("confirm", 601, ShouldHandleConfirmButton, HandleConfirmAsync,
             allowFallbackWhenUnhandled: true,
             actionRetryAfterFrames: GetActionRetryAfterFrames),
         Route("main-member-flash", 52, IsMainMemberFlashPage, HandleMainMemberFlashAsync,
             useActionBoundary: false),
-        Route("boss-equipment-reward", 53, IsBossEquipmentRewardPage,
-            HandleBossEquipmentRewardAsync),
-        Route("equipment", 54, IsEquipmentPage, HandleEquipmentAsync,
-            useActionBoundary: false,
-            allowFallbackWhenUnhandled: false),
-        Route("card-assign", 55,
-            page => HasContainedTextAtPoint(page, 0.863, 0.133, "请选择要接受卡牌的主战员"),
-            HandleCardAssignAsync),
+        
+        
+        
         Route("convert", 90,
             page => HasTextAtPoint(page, 0.945, 0.918, "转换"),
             HandleConvertAsync),
-        Route("shop", 100, IsShopPage, HandleShopAsync),
-        Route("rest", 110, IsRestOrMeditationPage, HandleRestAsync),
-        Route("close-button", 120,
-            page => HasTextAtPoint(page, 0.512, 0.929, "关闭"),
-            HandleCloseButtonAsync),
-        Route("remove", 125,
-            page => HasTextAtPoint(page, 0.945, 0.918, "移除"),
-            HandleRemoveAsync,
+        
+        Route(RestConsumerId, 110, IsRestOrMeditationPage, HandleRestAsync,
             allowFallbackWhenUnhandled: true),
+        
+        
         Route("three-choice-remove", 140, IsThreeChoiceRemovePage, HandleThreeChoiceCardRemoveAsync,
             allowFallbackWhenUnhandled: true),
-        Route("flash", 150,
-            page => HasExactGameTextAtPoint(page, 0.945, 0.918, "闪光"),
-            HandleFlashAsync),
+        
         Route("reflash", 160,
             page => HasTextAtPoint(page, 0.945, 0.918, "重新闪光"),
             HandleReflashAsync),
@@ -107,15 +142,10 @@ public sealed partial class ChaosModeTask
         Route("destiny-choice", 310,
             page => HasContainedTextAtPoint(page, 0.499, 0.932, "请选择你的命运"),
             HandleDestinyChoiceAsync),
-        Route("card-reward", 320, IsCardRewardPage, HandleCardRewardAsync),
-        Route("select-card", 325, IsSelectCardPage, HandleSelectCardAsync),
-        Route("copy-card-choice", 330,
-            page => HasContainedTextAtPoint(page, 0.498, 0.133, "请选择要复制的卡牌"),
-            HandleCopyCardChoiceAsync),
-        Route("copy-member", 53,
-            IsCopyMemberPage,
-            HandleCopyMemberAsync,
-            useActionBoundary: false),
+        
+        
+        
+        
         Route("convert-card", 350,
             page => HasContainedTextAtPoint(page, 0.226, 0.046, "转换的卡牌"),
             HandleConvertCardAsync),
@@ -135,10 +165,7 @@ public sealed partial class ChaosModeTask
         Route("enter", 380,
             page => HasTextInRegion(page, new RelativeRegion(0.017, 0.771, 0.996, 0.992), "进入"),
             HandleEnterAsync),
-        Route("obtain-reward", 390,
-            page => HasTextAtPoint(page, 0.924, 0.922, "获得"),
-            HandleObtainRewardAsync,
-            actionRetryAfterFrames: GetActionRetryAfterFrames),
+        
         Route("flash-effect", 364, IsFlashEffectPage, HandleFlashEffectAsync, allowFallbackWhenUnhandled: true),
         Route("treating", 410,
             page => FindTextAnywhere(page, GameText(page, "选择哪种方法进行治疗")) is not null,
@@ -160,16 +187,24 @@ public sealed partial class ChaosModeTask
         Route("conquer-difficulty", 480,
             page => HasContainedTextAtPoint(page, 0.502, 0.572, "征服新难度"),
             HandleConquerDifficultyAsync),
-        Route("skip", 490,
-            page => HasTextAtPoint(page, 0.941, 0.917, "跳过"),
-            HandleSkipAsync,
-            expectsCenterConfirmation: true),
+        
         Route("held-cards", 500,
             page => HasTextAtPoint(page, 0.5, 0.056, "持有卡牌"),
             HandleHeldCardsPageAsync),
         Route("escape", 510, ShouldHandleEscapePage, HandleEscapeAsync),
         Route("stage-end-data-details", 520, IsStageEndDataDetailsPage, HandleStageEndDataDetailsAsync)
     ];
+
+    /// <summary>Route id + priority, used by the tests that forbid priority collisions.</summary>
+    internal static IReadOnlyList<(string Id, int Priority)> GetFrameRoutePriorities()
+        => CreateFrameRoutes()
+            .Select(route => (route.Id, route.Priority))
+            .ToArray();
+
+    internal static IReadOnlyList<(string Id, bool AllowFallbackWhenUnhandled)> GetFrameRouteFallbackContracts()
+        => CreateFrameRoutes()
+            .Select(route => (route.Id, route.AllowFallbackWhenUnhandled))
+            .ToArray();
 
     private static FrameRoute<ChaosModePage> Route(
         string id,
@@ -181,17 +216,23 @@ public sealed partial class ChaosModeTask
         bool allowFallbackWhenUnhandled = true,
         bool expectsCenterConfirmation = false,
         Func<ChaosModePage, int>? actionRetryAfterFrames = null,
-        bool isPriorityOverlay = false)
+        bool isPriorityOverlay = false,
+        Func<ChaosModePage, int>? actionMaxAttempts = null,
+        string? featureId = null)
         => new(
             id,
             priority,
-            matches,
+            page => IsRouteAllowedByRouteGroup(page, id)
+                    && (featureId is null || IsFeatureEnabled(page, featureId))
+                    && matches(page),
             handler,
             useActionBoundary,
             allowFallbackWhenUnhandled,
             expectsCenterConfirmation,
-            actionRetryAfterFrames,
-            isPriorityOverlay);
+            actionRetryAfterFrames ?? GetActionRecoveryWaitFrames,
+            isPriorityOverlay,
+            PageActionMaxAttempts,
+            actionMaxAttempts ?? GetActionMaxAttempts);
 
     private static int GetActionRetryAfterFrames(ChaosModePage page)
         => Math.Clamp(
@@ -208,6 +249,14 @@ public sealed partial class ChaosModeTask
                 5),
             2,
             20);
+
+    private static int GetActionMaxAttempts(ChaosModePage page)
+        => Math.Clamp(
+            page.Context.GetTaskConfig(
+                ChaosModeConfigSchema.ActionMaxAttemptsKey,
+                5),
+            2,
+            10);
 
     private static bool HasExactTextAtPoint(
         ChaosModePage page,
@@ -244,7 +293,9 @@ public sealed partial class ChaosModeTask
     private static bool ShouldHandleConfirmButton(ChaosModePage page)
     {
         // 主战员选择是有状态流程，选择与确认必须由同一消费者闭环处理。
-        if (IsCopyMemberPage(page) || IsMainMemberFlashPage(page))
+        if (IsCopyMemberPage(page)
+            || IsMainMemberFlashPage(page)
+            || HasContainedTextAtPoint(page, 0.863, 0.133, "请选择要接受卡牌的主战员"))
         {
             return false;
         }
@@ -254,6 +305,13 @@ public sealed partial class ChaosModeTask
             new RelativeRegion(0.267, 0.867, 0.991, 0.979),
             GameText(page, "确认"));
         if (line is null)
+        {
+            return false;
+        }
+
+        // 选卡类页面有自己的处理器（card-reward / select-card）：它们的确认按钮在"还没选卡"
+        // 时是灰的，confirm 路由抢过去就只会一直"确认按钮未激活，跳过点击"。
+        if (IsCardRewardPage(page) || IsSelectCardPage(page))
         {
             return false;
         }
@@ -270,6 +328,15 @@ public sealed partial class ChaosModeTask
 
     private static bool IsCardRewardPage(ChaosModePage page)
     {
+        // The assignment variant ("请选择要接受卡牌的主战员") shares the 卡牌奖励 title but has
+        // no choice to make: the card is already awarded and only a member pick is left. It is
+        // owned by card-assign; letting card-reward match it made the bot hunt for a 跳过
+        // button for several rounds.
+        if (HasContainedTextAtPoint(page, 0.863, 0.133, "请选择要接受卡牌的主战员"))
+        {
+            return false;
+        }
+
         var title = RegionText(page, new RelativeRegion(0.345, 0.012, 0.642, 0.141));
         return title.Contains("卡牌奖励", StringComparison.Ordinal)
                || title.Contains("获得卡牌", StringComparison.Ordinal);
@@ -289,7 +356,14 @@ public sealed partial class ChaosModeTask
 
     private static bool IsEquipmentPage(ChaosModePage page)
     {
-        var hasTitle = HasTextAtPoint(page, 0.499, 0.126, "装备");
+        // The title sits at y~0.155 in some layouts; a single-point check missed it and the
+        // frame fell through to the generic 确认 route, which then refused to click a grey
+        // button forever. Search the whole title band instead.
+        var hasTitle = HasTextAtPoint(page, 0.499, 0.126, "装备")
+                       || HasTextInRegion(
+                           page,
+                           new RelativeRegion(0.34, 0.10, 0.66, 0.20),
+                           "装备");
         var hasInstallLayout = IsEquipmentInstallPage(page);
         // 装备消费者只能认领有明确装备页面证据的帧。
         // 装备页从选人到确认都由同一个消费者处理，避免旧帧确认证据跨路由误点。
@@ -320,7 +394,23 @@ public sealed partial class ChaosModeTask
 
     private static bool IsEquipmentInstallPage(ChaosModePage page)
     {
-        if (HasContainedTextAtPoint(page, 0.921, 0.135, "请选择主战员"))
+        // The re-flash picker shows member columns and card names; one card name also exists in
+        // the equipment catalog, so the "equipment name in this region" check below matched it
+        // and the bot waited forever for install targets. Never treat that page as an install
+        // page.
+        if (page.Recognized.Lines.Any(line =>
+                line.Text.Contains("重新闪光", StringComparison.Ordinal)
+                || line.Text.Contains("重新閃光", StringComparison.Ordinal)
+                || line.Text.Contains("想要重新闪光", StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        if (HasContainedTextAtPoint(page, 0.921, 0.135, "请选择主战员")
+            || HasTextInRegion(
+                page,
+                new RelativeRegion(0.78, 0.10, 1.0, 0.20),
+                "请选择主战员"))
         {
             return true;
         }
@@ -352,6 +442,32 @@ public sealed partial class ChaosModeTask
                && FindFooterConfirmBox(page) is not null;
     }
 
+    /// <summary>
+    /// 复制卡牌选择页。中心提示的位置会随 OCR 抖动上下浮动，单点探测（0.498, 0.133）经常落空，
+    /// 一旦漏判就会落到通用“跳过”路由，把复制奖励直接跳过——所以这里改成全图找提示文字。
+    /// </summary>
+    /// <summary>Banner of the copy picker ("请选择要复制的卡牌。"): a stable UI strip.</summary>
+    private const string CopyCardBannerFeature = "copy_card_banner";
+
+    private static readonly RelativeRegion CopyCardBannerRegion = new(0.30, 0.04, 0.70, 0.20);
+
+    /// <summary>
+    /// The copy picker is detected by its prompt text or, when OCR misses the banner (the cards
+    /// are drawn over it during the fade-in), by the banner template. The cards themselves are
+    /// random every run, so the choice stays name-based — the template only answers "is this
+    /// the picker?", which keeps the generic 跳过 route away from it.
+    /// </summary>
+    private static bool IsCopyCardChoicePage(ChaosModePage page)
+        => FindTextAnywhere(page, GameText(page, "请选择要复制的卡牌")) is not null
+           || FindFeatureOne(page, CopyCardBannerFeature, CopyCardBannerRegion, 0.85) is not null;
+
+    private static bool ShouldHandleGenericSkipPage(ChaosModePage page)
+        => !page.State.IsShopEntryTransitionActive(ShopEntryTransitionTimeout)
+           && HasTextAtPoint(page, 0.941, 0.917, "跳过")
+           && !IsCardSelectionPromptPage(page)
+           // Never skip a page that is asking which card to copy.
+           && !IsCopyCardChoicePage(page);
+
     private static bool IsShopPage(ChaosModePage page)
     {
         var removeCardBox = FindBoxAtPoint(page, 0.729, 0.261);
@@ -372,8 +488,7 @@ public sealed partial class ChaosModeTask
                    || line.Text.Contains("免費", StringComparison.Ordinal))
                || FindFeatureOne(page, "meditate", meditationRegion) is not null
                || (shopBox is not null
-                   && ContainsAny(page, shopBox, "德朗商店")
-                   && page.State.Shop);
+                   && ContainsAny(page, shopBox, "德朗商店"));
     }
 
     private static bool ShouldHandleEscapePage(ChaosModePage page)
@@ -420,15 +535,56 @@ public sealed partial class ChaosModeTask
 
     private static bool IsSelectCardPage(ChaosModePage page)
     {
-        var prompt = FindBoxAtPoint(page, 0.198, 0.039);
-        if (prompt is null
-            || !TryParseCardSelectionPrompt(prompt.Text, out var action, out var count))
+        if (!TryReadCardSelectionPrompt(page, out var action, out var count))
         {
             return false;
         }
 
-        return !string.Equals(action, "移除", StringComparison.Ordinal)
-               || page.State.PendingRemovedCardCount < count;
+        if (!string.Equals(action, "移除", StringComparison.Ordinal)
+            || page.State.PendingRemovedCardCount < count)
+        {
+            // 顶部选卡提示在选中后仍会保留；底部动作已激活时，当前帧归下一步消费者。
+            return !IsCardSelectionActionReady(page, action);
+        }
+
+        // 选卡提示仍在且底部移除按钮未激活时，页面仍处于选卡阶段。
+        // 否则遗留的待移除计数会让路由直接落到灰态移除按钮并永久空转。
+        var removeButton = FindBoxAtPoint(page, 0.945, 0.918);
+        return removeButton is null
+               || !MatchesAny(page, removeButton, "移除")
+               || !IsRemoveButtonActive(page, removeButton);
+    }
+
+    private static bool IsCardSelectionActionReady(ChaosModePage page, string action)
+    {
+        if (action is not ("闪光" or "复制"))
+        {
+            return false;
+        }
+
+        var actionButton = FindBoxAtPoint(page, 0.945, 0.918);
+        return actionButton is not null
+               && MatchesAny(page, actionButton, action)
+               && IsButtonActive(page.Frame, actionButton);
+    }
+
+    private static bool IsCardSelectionPromptPage(ChaosModePage page)
+        => TryReadCardSelectionPrompt(page, out _, out _);
+
+    private static bool TryReadCardSelectionPrompt(
+        ChaosModePage page,
+        out string action,
+        out int count)
+    {
+        var prompt = FindBoxAtPoint(page, 0.198, 0.039);
+        if (prompt is null)
+        {
+            action = string.Empty;
+            count = 0;
+            return false;
+        }
+
+        return TryParseCardSelectionPrompt(prompt.Text, out action, out count);
     }
 
     private static bool IsFlashEffectPage(ChaosModePage page)

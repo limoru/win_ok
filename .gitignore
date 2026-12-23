@@ -8,3 +8,12 @@ configs/
 frame-samples/
 TestResults/
 *.orig
+
+# 离线依赖与打包产物（体积大，通过文件传输，不进 git）
+offline-nuget/
+offline-sdk/
+*.zip
+.artifacts/
+
+tools/frame-bus-stats/*.png
+

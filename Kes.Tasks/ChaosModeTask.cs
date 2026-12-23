@@ -19,11 +19,27 @@ public sealed partial class ChaosModeTask : ITaskModule
     private const string TraditionalChinese = "繁体中文";
     private const string CardRewardSkipActionKey = "card-reward-skip";
     private const string CardAssignmentSkipActionKey = "card-assignment-skip";
+
+    /// <summary>Fixed 跳过 position on the assignment page (the button is always present).</summary>
+    private static readonly RelativePoint CardAssignmentSkipPoint = new(0.737, 0.928);
     private const string ConvertInactiveActionKey = "convert-inactive";
     private const string FlashEffectCardsActionKey = "flash-effect-cards";
     private const string EquipmentInstallTransitionActionKey = "equipment-install-transition";
     private const string EquipmentInstallConfirmWaitActionKey = "equipment-install-confirm-wait";
-    private const int PageActionMaxAttempts = 3;
+
+    /// <summary>Consecutive misses while reading the equipment on the install page.</summary>
+    private const string EquipmentInstallCandidateMissKey = "equipment-install-candidate-miss";
+
+    /// <summary>After this many unreadable frames the install is abandoned for 提炼.</summary>
+    private const int EquipmentInstallCandidateMissLimit = 5;
+    private const int PageActionMaxAttempts = 5;
+
+    /// <summary>
+    /// How many 确认 clicks the equipment install may send before the attempt is rolled back and
+    /// the member has to be selected again. A confirmation click that never leaves the page
+    /// usually means the member was never selected, so re-selecting is the only real recovery.
+    /// </summary>
+    private const int MaxEquipmentConfirmAttempts = 3;
 
     private static readonly TimeSpan FrameWaitTimeout = TimeSpan.FromSeconds(2);
     private static readonly RelativeRegion CenterConfirmationProbeRegion =
@@ -31,6 +47,66 @@ public sealed partial class ChaosModeTask : ITaskModule
     private static readonly RelativePoint FooterConfirmButtonHotspot =
         new(0.921, 0.931);
     private const string CenterConfirmationProbeId = "center-confirmation";
+
+    /// <summary>1/2/3 号位在安装页右侧的槽位图标横坐标（相对整帧）。</summary>
+    private static readonly double[] EquipmentSlotIconX = [0.737, 0.781, 0.831];
+
+    /// <summary>主战员行里槽位图标的纵坐标（相对整帧，取刷存档目标那一行）。</summary>
+    private const double MemberSlotIconY = 0.333;
+
+    /// <summary>
+    /// 选中类页面的收尾：确认按钮已变橙说明选择完成，直接点确认。这些页面不再依赖 confirm
+    /// 兜底（它已排到最后），必须自己闭环"选中 → 确认"。
+    /// </summary>
+    private static async ValueTask<bool> TryConfirmSelectionAsync(
+        ChaosModePage page,
+        string message,
+        CancellationToken cancellationToken)
+    {
+        var state = FindFooterConfirmButtonState(page);
+        if (state.State != ConfirmButtonState.Enabled || state.Point is null)
+        {
+            return false;
+        }
+
+        if (!TryBeginOneShotClick(page, $"confirm-selection:{message}"))
+        {
+            return true;
+        }
+
+        page.Context.LogInfo($"{message}（确认按钮已可用）。", "activity");
+        await ClickPointAsync(page, state.Point.Value, message, cancellationToken)
+            .ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>Minimum frames before a sent 安装装备确认 may be clicked again.</summary>
+    private const int EquipmentConfirmRetryFrames = 8;
+
+    /// <summary>Frames a closed hint page may persist before it is clicked again.</summary>
+    private const int ClosePageRetryFrames = 6;
+
+    /// <summary>
+    /// One click per page for "the hint is on screen, so tap it" handlers. A frame captured
+    /// before the tap landed (or a reused OCR result) shows the same hint again and used to
+    /// produce a second tap on whatever the game had already switched to.
+    /// </summary>
+    private static bool TryBeginOneShotClick(ChaosModePage page, string actionKey)
+    {
+        var fingerprint = page.Observation.Fingerprint.Value;
+        if (page.State.OneShotClickKeys.TryGetValue(actionKey, out var previous)
+            && string.Equals(previous, fingerprint, StringComparison.Ordinal)
+            && page.State.OneShotClickFrames.TryGetValue(actionKey, out var frame)
+            && page.FrameSequence - frame < ClosePageRetryFrames)
+        {
+            page.Context.LogDebug($"[one-shot] {actionKey} 本页已点过，等待页面变化，不重复点击。");
+            return false;
+        }
+
+        page.State.OneShotClickKeys[actionKey] = fingerprint;
+        page.State.OneShotClickFrames[actionKey] = page.FrameSequence;
+        return true;
+    }
 
     private static async ValueTask HandleRecognitionFailureAsync(
         ChaosModePage page,
@@ -129,6 +205,7 @@ public sealed partial class ChaosModeTask : ITaskModule
     private readonly FrameRouter<ChaosModePage> _frameRouter = new(CreateFrameRoutes());
     private readonly TargetMemberArchiveFlow _targetMemberArchiveFlow;
     private readonly bool _useFrameDispatchBus;
+    private readonly bool _synchronousFrameBus;
     private readonly object _frameDispatchBusGate = new();
     private readonly SemaphoreSlim _frameActionGate = new(1, 1);
     private FrameDispatchBus<ChaosModePage>? _frameDispatchBus;
@@ -165,17 +242,44 @@ public sealed partial class ChaosModeTask : ITaskModule
         while (Interlocked.CompareExchange(ref target, sequence, current) != current);
     }
     private bool _waitingReported;
+    private DateTimeOffset _waitingReportedAt = DateTimeOffset.MinValue;
+
+    /// <summary>Route set cached for the current OCR fingerprint (predicted-first routing).</summary>
+    private IReadOnlyList<FrameRoute<ChaosModePage>> _routedRoutes = [];
+    private string _routedFingerprint = string.Empty;
+    private int _routedReuseCount;
+    private int _routedReuse;
+
+    /// <summary>Frames a cached route set may serve before a full re-evaluation.</summary>
+    private const int RoutedReuseLimit = 4;
+
+    /// <summary>
+    /// Minimum gap between "no new frame" reports. A static screen produces no frames at all,
+    /// so reporting every poll flooded the log with warning pairs.
+    /// </summary>
+    private static readonly TimeSpan WaitingLogInterval = TimeSpan.FromSeconds(15);
     private bool _runtimeFeatureTemplatesInitialized;
     private DateTimeOffset _lastPerformanceLogAt = DateTimeOffset.MinValue;
     private string _lastUnhandledPageSignature = string.Empty;
     private DateTimeOffset _lastUnhandledPageLogAt = DateTimeOffset.MinValue;
     private static readonly TimeSpan RestConfirmationTimeout = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// Watchdog for one synchronous consumer call. A handler only computes and clicks; its
+    /// bounded costs are one freshness peek per click (≤200 ms), the event double-click gap
+    /// (150 ms) and at most a handful of clicks per equipment/member flow, so the realistic
+    /// worst case stays near 1–3 s. Ten seconds keeps roughly a 3× margin while still
+    /// surfacing a genuine hang inside one screen cycle, instead of freezing the run.
+    /// </summary>
+    public static readonly TimeSpan SynchronousConsumerTimeout = TimeSpan.FromSeconds(10);
+
     public ChaosModeTask(
         TimeSpan? targetMemberArchiveTimeout = null,
-        bool useFrameDispatchBus = false)
+        bool useFrameDispatchBus = false,
+        bool synchronousFrameBus = true)
     {
         _useFrameDispatchBus = useFrameDispatchBus;
+        _synchronousFrameBus = useFrameDispatchBus && synchronousFrameBus;
         _targetMemberArchiveFlow = new TargetMemberArchiveFlow(
             targetMemberArchiveTimeout ?? TimeSpan.FromSeconds(8));
     }
@@ -308,6 +412,7 @@ public sealed partial class ChaosModeTask : ITaskModule
                 _targetMemberArchiveFlow.IsActive
                     ? []
                     : _frameRouter.ResolveCandidates(page);
+            ObserveSnowWhiteMemoryLifecycle(page, observedRoutes.Count > 0);
             page.Observation = page.Observation with
             {
                 RouteIds = observedRoutes.Select(route => route.Id).ToArray()
@@ -318,7 +423,8 @@ public sealed partial class ChaosModeTask : ITaskModule
                 : ResolveActionBoundaryKey(observedRoute.Id, page);
             var observationDecision = _actionArbiter.ObservePage(
                 page.Observation,
-                observedActionKey);
+                observedActionKey,
+                GetActionRecoveryWaitFrames(page));
             if (observationDecision.Kind == ActionDecisionKind.SuppressDuplicate)
             {
                 context.LogDebug(
@@ -560,7 +666,8 @@ public sealed partial class ChaosModeTask : ITaskModule
         ChaosModePage page,
         CancellationToken cancellationToken)
     {
-        var line = FindTextAnywhere(page, GameText(page, "点击屏幕"));
+        var line = FindTextAnywhere(page, GameText(page, "点击屏幕"))
+                   ?? FindTextAnywhere(page, GameText(page, "点击空白"));
         if (line is null)
         {
             return false;
@@ -574,6 +681,11 @@ public sealed partial class ChaosModeTask : ITaskModule
                 (line.Region.Y + (line.Region.Height / 2d)) / page.Frame.Height,
                 cancellationToken)
             .ConfigureAwait(false);
+
+        if (!TryBeginOneShotClick(page, "close-page"))
+        {
+            return true;
+        }
 
         await ClickTextAsync(page, line, "点击屏幕事件", cancellationToken)
             .ConfigureAwait(false);
@@ -655,13 +767,14 @@ public sealed partial class ChaosModeTask : ITaskModule
         if (decision.Kind == ActionDecisionKind.ExecuteConfirm
             && decision.Command is not null)
         {
+            LogConfirmationDialogText(page, decision.Command.Target);
             await ExecuteInputCommandAsync(page, decision.Command, cancellationToken)
                 .ConfigureAwait(false);
             if (page.State.AwaitingRestConfirmation)
             {
-                page.State.FlashOrRest = false;
-                page.State.AwaitingRestConfirmation = false;
-                page.State.RestConfirmationStartedAt = default;
+                // Keep the rest intent alive through the transition. If the page remains
+                // unchanged after the timeout, HandleRestAsync may safely retry the action.
+                page.State.RestConfirmationStartedAt = DateTimeOffset.Now;
             }
 
             return true;
@@ -675,6 +788,29 @@ public sealed partial class ChaosModeTask : ITaskModule
 
         return false;
     }
+    /// <summary>
+    /// Log the text row band around the confirmed button. Without it the log only says
+    /// "中心确认弹窗，点击 (x, y)" and there is no way to tell which dialog was accepted
+    /// (a shop refresh, a rest, or a training confirmation all look identical).
+    /// </summary>
+    private static void LogConfirmationDialogText(ChaosModePage page, RelativePoint confirmPoint)
+    {
+        var frameAgeMs = (DateTimeOffset.Now - page.Observation.CapturedAt).TotalMilliseconds;
+        var band = page.Recognized.Lines
+            .Where(line =>
+            {
+                var centerY = (line.Region.Y + (line.Region.Height / 2d)) / page.Frame.Height;
+                return Math.Abs(centerY - confirmPoint.Y) <= 0.30;
+            })
+            .OrderBy(line => line.Region.Y)
+            .ThenBy(line => line.Region.X)
+            .Select(line => line.Text);
+
+        page.Context.LogInfo(
+            $"[confirm] 弹窗文本={string.Join(" | ", band)}，点击=({confirmPoint.X:0.000},{confirmPoint.Y:0.000})，帧龄={frameAgeMs:0}ms",
+            "analysis");
+    }
+
     private static CenterConfirmation? FindCenterConfirmation(ChaosModePage page)
     {
         var region = CenterConfirmationProbeRegion;
@@ -687,16 +823,30 @@ public sealed partial class ChaosModeTask : ITaskModule
         var cancel = FindText(page, region, GameText(page, "取消"));
         if (cancel is null)
         {
-            page.Context.LogDebug("检测到孤立的“确认”文字但没有同一行的“取消”按钮，不按中心确认弹窗处理。");
-            return null;
-        }
+            // A translucent modal can overlay page text on the same row, which makes the
+            // OCR box merger fuse "取消" into the text behind it (observed on the shop
+            // refresh dialog). Fall back to the modal title shape instead of failing closed.
+            if (!LooksLikeModalConfirmTitle(
+                    page.Recognized.Lines,
+                    line,
+                    page.Frame.Width,
+                    page.Frame.Height))
+            {
+                page.Context.LogDebug("检测到孤立的“确认”文字但没有同一行的“取消”按钮，不按中心确认弹窗处理。");
+                return null;
+            }
 
-        var confirmY = (line.Region.Y + (line.Region.Height / 2d)) / page.Frame.Height;
-        var cancelY = (cancel.Region.Y + (cancel.Region.Height / 2d)) / page.Frame.Height;
-        if (Math.Abs(confirmY - cancelY) > 0.08)
+            page.Context.LogDebug("[center-confirm] 未找到取消按钮，按居中提问标题判定为模态确认弹窗。");
+        }
+        else
         {
-            page.Context.LogDebug("“确认”和“取消”不在同一按钮行，不按中心确认弹窗处理。");
-            return null;
+            var confirmY = (line.Region.Y + (line.Region.Height / 2d)) / page.Frame.Height;
+            var cancelY = (cancel.Region.Y + (cancel.Region.Height / 2d)) / page.Frame.Height;
+            if (Math.Abs(confirmY - cancelY) > 0.08)
+            {
+                page.Context.LogDebug("“确认”和“取消”不在同一按钮行，不按中心确认弹窗处理。");
+                return null;
+            }
         }
 
         if (!IsButtonActive(page.Frame, line))
@@ -710,6 +860,107 @@ public sealed partial class ChaosModeTask : ITaskModule
             (line.Region.Y + (line.Region.Height / 2d)) / page.Frame.Height).Clamp();
         return new CenterConfirmation(point);
     }
+
+    /// <summary>
+    /// Fallback recognition for confirmation modals whose cancel label is missing from
+    /// OCR: a centered question title directly above a confirm button inside the modal
+    /// band. Deliberately conservative — the confirm must sit in the modal area rather
+    /// than the footer, and the title must not overlap it.
+    /// </summary>
+    internal static bool LooksLikeModalConfirmTitle(
+        IReadOnlyList<OcrTextLine> lines,
+        OcrTextLine confirmLine,
+        int frameWidth,
+        int frameHeight)
+    {
+        if (lines.Count == 0 || frameWidth <= 0 || frameHeight <= 0)
+        {
+            return false;
+        }
+
+        if (confirmLine.Region.Width <= 0 || confirmLine.Region.Height <= 0)
+        {
+            return false;
+        }
+
+        var confirmCenterY = (confirmLine.Region.Y + (confirmLine.Region.Height / 2d)) / frameHeight;
+        if (confirmCenterY is < 0.35 or > 0.90)
+        {
+            // Footer confirmations belong to the normal page flow, not to a modal.
+            return false;
+        }
+
+        var confirmTop = confirmLine.Region.Y;
+        foreach (var candidate in lines)
+        {
+            if (ReferenceEquals(candidate, confirmLine))
+            {
+                continue;
+            }
+
+            var text = candidate.Text.Trim();
+            if (text.Length < 4)
+            {
+                continue;
+            }
+
+            var isQuestion = text.EndsWith('？')
+                             || text.EndsWith('?')
+                             || text.Contains("是否", StringComparison.Ordinal);
+            if (!isQuestion)
+            {
+                continue;
+            }
+
+            // Never auto-confirm a modal that offers to abandon the run. Without the
+            // cancel label we cannot tell which button is which, so failing closed is
+            // the only safe choice.
+            if (ContainsAnyDestructiveVerb(text))
+            {
+                continue;
+            }
+
+            if (candidate.Region.Width < frameWidth * 0.05)
+            {
+                continue;
+            }
+
+            var centerX = (candidate.Region.X + (candidate.Region.Width / 2d)) / frameWidth;
+            if (centerX is < 0.25 or > 0.75)
+            {
+                continue;
+            }
+
+            var centerY = (candidate.Region.Y + (candidate.Region.Height / 2d)) / frameHeight;
+            if (centerY >= confirmCenterY)
+            {
+                continue;
+            }
+
+            if (confirmCenterY - centerY > 0.45)
+            {
+                continue;
+            }
+
+            if (candidate.Region.Y + candidate.Region.Height > confirmTop)
+            {
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool ContainsAnyDestructiveVerb(string text)
+        => text.Contains("离开", StringComparison.Ordinal)
+           || text.Contains("離開", StringComparison.Ordinal)
+           || text.Contains("放弃", StringComparison.Ordinal)
+           || text.Contains("放棄", StringComparison.Ordinal)
+           || text.Contains("退出", StringComparison.Ordinal)
+           || text.Contains("删除", StringComparison.Ordinal)
+           || text.Contains("刪除", StringComparison.Ordinal);
 
     // Python handle_confirm (utils.py:3319)：通用"确认"按钮，灰色禁用时不点。
     private static async ValueTask<bool> HandleConfirmAsync(
@@ -743,11 +994,29 @@ public sealed partial class ChaosModeTask : ITaskModule
         ChaosModePage page,
         OcrTextLine line,
         string message,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeSpan? maximumFrameAge = null)
     {
         var ocrCenter = new RelativePoint(
             (line.Region.X + (line.Region.Width / 2d)) / page.Frame.Width,
             (line.Region.Y + (line.Region.Height / 2d)) / page.Frame.Height).Clamp();
+        // The footer confirm sits in the same corner as the next page's 跳过 button in several
+        // flows. Once a confirm is sent from a page, do not send another one from the very same
+        // page within the cooldown: the game may still be switching, and the second click
+        // would land on the next screen's 跳过 (lost the copy reward four times this way).
+        var fingerprint = page.Observation.Fingerprint.Value;
+        if (page.State.FooterConfirmClickedAt != default
+            && string.Equals(page.State.FooterConfirmFingerprint, fingerprint, StringComparison.Ordinal)
+            && DateTimeOffset.Now - page.State.FooterConfirmClickedAt < FooterConfirmCooldown)
+        {
+            page.Context.LogInfo(
+                $"[click] confirm-cooldown msg=\"{message}\" 同一页面 {(int)FooterConfirmCooldown.TotalSeconds}s 内只确认一次，等待页面切换。",
+                "analysis");
+            return;
+        }
+
+        page.State.FooterConfirmClickedAt = DateTimeOffset.Now;
+        page.State.FooterConfirmFingerprint = fingerprint;
         var clickPoint = ocrCenter.X >= 0.85 && ocrCenter.Y >= 0.90
             ? FooterConfirmButtonHotspot
             : ocrCenter;
@@ -757,7 +1026,12 @@ public sealed partial class ChaosModeTask : ITaskModule
                 $"确认按钮 OCR 中心=({ocrCenter.X:0.000}, {ocrCenter.Y:0.000})，使用底部确认控件稳定热点 ({clickPoint.X:0.000}, {clickPoint.Y:0.000})。");
         }
 
-        await ClickPointAsync(page, clickPoint, message, cancellationToken)
+        await ClickPointAsync(
+                page,
+                clickPoint,
+                message,
+                cancellationToken,
+                maximumFrameAge: maximumFrameAge)
             .ConfigureAwait(false);
     }
 
@@ -991,6 +1265,11 @@ public sealed partial class ChaosModeTask : ITaskModule
             return false;
         }
 
+        if (!TryBeginOneShotClick(page, "continue"))
+        {
+            return true;
+        }
+
         await ClickTextAsync(page, line, "检测到继续按钮", cancellationToken)
             .ConfigureAwait(false);
         return true;
@@ -1039,6 +1318,11 @@ public sealed partial class ChaosModeTask : ITaskModule
         ChaosModePage page,
         CancellationToken cancellationToken)
     {
+
+        if (await TryConfirmSelectionAsync(page, "确认已选中的奖励", cancellationToken).ConfigureAwait(false))
+        {
+            return true;
+        }
         var line = FindBoxAtPoint(page, 0.945, 0.918);
         if (line is null || !MatchesAny(page, line, "转换"))
         {
@@ -1068,10 +1352,36 @@ public sealed partial class ChaosModeTask : ITaskModule
         ChaosModePage page,
         CancellationToken cancellationToken)
     {
+        // 卡牌详情浮层（长按卡牌打开）：标题「查看详情」+ 底部橙色「关闭」。OCR 读到的关闭
+        // 位置偶尔偏下，点不中，所以直接按底部固定位置点，避免浮层挡住后续流程。
+        if (page.Recognized.Lines.Any(text =>
+                text.Text.Contains("查看详情", StringComparison.Ordinal)
+                || text.Text.Contains("查看詳情", StringComparison.Ordinal)))
+        {
+            if (!TryBeginOneShotClick(page, "card-detail-close"))
+            {
+                return true;
+            }
+
+            page.Context.LogInfo("检测到卡牌详情浮层，点击底部关闭。", "activity");
+            await ClickPointAsync(
+                    page,
+                    new RelativePoint(0.508, 0.905),
+                    "关闭卡牌详情",
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return true;
+        }
+
         var line = FindBoxAtPoint(page, 0.512, 0.929);
         if (line is null || !MatchesAny(page, line, "关闭"))
         {
             return false;
+        }
+
+        if (!TryBeginOneShotClick(page, "close-button"))
+        {
+            return true;
         }
 
         await ClickTextAsync(page, line, "检测到关闭按钮", cancellationToken).ConfigureAwait(false);
@@ -1219,6 +1529,11 @@ public sealed partial class ChaosModeTask : ITaskModule
             return false;
         }
 
+        if (!TryBeginOneShotClick(page, "weakness-info"))
+        {
+            return true;
+        }
+
         await ClickPointAsync(
                 page,
                 new RelativePoint(0.502, 0.092),
@@ -1234,11 +1549,19 @@ public sealed partial class ChaosModeTask : ITaskModule
         CancellationToken cancellationToken)
     {
         var line = FindBoxAtPoint(page, 0.924, 0.922);
+        // Exact matching is fine here: CleanMatch tolerates a counted badge merged into the
+        // label ("获得3"), so the claim button is recognised without loosening the predicate.
         if (line is null || !MatchesAny(page, line, "获得"))
         {
             return false;
         }
 
+        if (!TryBeginOneShotClick(page, "obtain-reward"))
+        {
+            return true;
+        }
+
+        ArmLootRouteGroup(page);
         await ClickTextAsync(page, line, "检测到获得奖励页面，点击领取", cancellationToken)
             .ConfigureAwait(false);
         return true;
@@ -1261,6 +1584,8 @@ public sealed partial class ChaosModeTask : ITaskModule
         page.Context.LogInfo(
             "\u68C0\u6D4B\u5230 Boss \u88C5\u5907\u5956\u52B1\uFF0C\u5148\u9886\u53D6\u88C5\u5907\uFF0C\u968F\u540E\u8FDB\u5165\u4E8C\u9009\u4E00\u548C\u4E3B\u6218\u5458\u5206\u914D\u3002",
             "activity");
+        // 战利品列表的内容决定接下来会出现哪些页面（闪光 / 装备 / 复制），先登记约束。
+        ArmLootRouteGroup(page);
         await ClickTextAsync(
                 page,
                 claimBox,
@@ -1444,6 +1769,11 @@ public sealed partial class ChaosModeTask : ITaskModule
             return false;
         }
 
+        if (!TryBeginOneShotClick(page, "treat-approve"))
+        {
+            return true;
+        }
+
         await ClickPointAsync(
                 page,
                 new RelativePoint(0.768, 0.810),
@@ -1462,6 +1792,11 @@ public sealed partial class ChaosModeTask : ITaskModule
         if (line is null || !MatchesAny(page, line, "持有卡牌"))
         {
             return false;
+        }
+
+        if (!TryBeginOneShotClick(page, "held-cards"))
+        {
+            return true;
         }
 
         await ClickPointAsync(
@@ -1483,6 +1818,11 @@ public sealed partial class ChaosModeTask : ITaskModule
         if (!GameText(page, "存储数据").Any(expected => text.Contains(expected, StringComparison.Ordinal)))
         {
             return false;
+        }
+
+        if (!TryBeginOneShotClick(page, "stage-end-details"))
+        {
+            return true;
         }
 
         await ClickPointAsync(
@@ -1556,6 +1896,11 @@ public sealed partial class ChaosModeTask : ITaskModule
         ChaosModePage page,
         CancellationToken cancellationToken)
     {
+
+        if (await TryConfirmSelectionAsync(page, "确认已选中的奖励", cancellationToken).ConfigureAwait(false))
+        {
+            return true;
+        }
         var line = FindBoxAtPoint(page, 0.226, 0.046);
         if (line is null || !ContainsAny(page, line, "转换的卡牌"))
         {
@@ -1583,6 +1928,11 @@ public sealed partial class ChaosModeTask : ITaskModule
         ChaosModePage page,
         CancellationToken cancellationToken)
     {
+
+        if (await TryConfirmSelectionAsync(page, "确认已选中的奖励", cancellationToken).ConfigureAwait(false))
+        {
+            return true;
+        }
         var title = FindBoxAtPoint(page, 0.498, 0.683);
         if (title is null || !MatchesAny(page, title, "失败"))
         {
@@ -1722,6 +2072,23 @@ public sealed partial class ChaosModeTask : ITaskModule
     {
         if (command.Kind == InputCommandKind.ConfirmCenterDialog)
         {
+            var meditationFrame = page.State.AwaitingMeditationConfirmFrameSequence;
+            if (meditationFrame > 0 && page.FrameSequence - meditationFrame <= 4)
+            {
+                // The 冥想 dialog was accepted: the meditation is paid for and done. Leaving the
+                // pending flags set made every later rest screen meditate again.
+                page.State.AwaitingMeditationConfirmFrameSequence = 0;
+                var cleared = page.State.MeditationCards.Keys.ToArray();
+                foreach (var name in cleared)
+                {
+                    page.State.MeditationCards[name] = false;
+                }
+
+                page.Context.LogInfo(
+                    $"冥想已确认，清除待冥想状态（{string.Join("、", cleared)}），本次节点不再冥想。",
+                    "activity");
+            }
+
             await CaptureDecisionSnapshotAsync(
                     page,
                     DecisionSnapshotCatalog.CenterConfirmReasonId,
@@ -1780,16 +2147,455 @@ public sealed partial class ChaosModeTask : ITaskModule
         page.ActionArbiter.MarkCommandSent(decision.Command);
     }
 
+    /// <summary>
+    /// Screen difference (mean absolute luminance on a 64x36 signature) above which a pending
+    /// click is abandoned because the screen no longer matches the frame it was decided on.
+    /// Deliberately high: same-page animation must still be clickable, while the observed
+    /// mis-clicks (map -&gt; safe zone) measured 47-62.
+    /// </summary>
+    private const double ClickFreshnessMaeThreshold = 20.0;
+
+    /// <summary>
+    /// Frames older than this are corroborated before a click is sent: either with a frame the
+    /// capture loop produced after the decision, or with a fresh capture. A page that changed in
+    /// between (the copy member page swaps to the picker whose 跳过 sits on the same spot as the
+    /// 确认 that was just pressed) then never receives the click.
+    /// </summary>
+    private static readonly TimeSpan ClickMaxFrameAge = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
+    /// Signature difference above which the corroborating frame is a different page.
+    /// Calibrated on live frames: a real page swap measures ~40+, while a pulsing/glowing
+    /// button on an otherwise static page measures 16-30, so 35 keeps those clicks alive.
+    /// </summary>
+    private const double ClickCorroborationMaeThreshold = 35.0;
+
+    private static readonly TimeSpan ClickCorroborationTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// Confirms that the screen the click was computed from is still on screen. Cheap when the
+    /// capture loop already queued a newer frame; pays one capture otherwise.
+    /// </summary>
+    private static async ValueTask<bool> EnsureClickScreenStillCurrentAsync(
+        ChaosModePage page,
+        string message,
+        CancellationToken cancellationToken)
+    {
+        var capturedAt = page.Observation.CapturedAt;
+        if (capturedAt == default)
+        {
+            return true;
+        }
+
+        var age = DateTimeOffset.Now - capturedAt;
+        if (age <= ClickMaxFrameAge)
+        {
+            return true;
+        }
+
+        var queued = page.Context.TryTakeFreshFrame(page.FrameSequence);
+        if (queued is null)
+        {
+            try
+            {
+                queued = await page.Context
+                    .CaptureFrameNowAsync(ClickCorroborationTimeout, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                queued = null;
+            }
+        }
+
+        if (queued is not IBgraFrameLease fresh)
+        {
+            queued?.Dispose();
+            page.Context.LogInfo(
+                $"[click] verify-skip msg=\"{message}\" 帧龄={age.TotalMilliseconds:0}ms 且无法重新截图，放弃本次点击。",
+                "analysis");
+            page.State.LastClickBlocked = true;
+            return false;
+        }
+
+        try
+        {
+            var before = Automation.Core.Diagnostics.FrameSignature.Compute(page.Frame);
+            var after = Automation.Core.Diagnostics.FrameSignature.Compute(fresh.Frame);
+            var change = before.MeanAbsoluteDifference(after);
+            if (double.IsNaN(change) || change > ClickCorroborationMaeThreshold)
+            {
+                page.Context.LogInfo(
+                    $"[click] verify-changed msg=\"{message}\" 帧龄={age.TotalMilliseconds:0}ms 重新核对画面差异={change:0.0}，放弃本次点击，等新帧重新判断。",
+                    "analysis");
+                page.State.LastClickBlocked = true;
+                return false;
+            }
+
+            page.Context.LogDebug(
+                $"[click] verify-ok msg=\"{message}\" 帧龄={age.TotalMilliseconds:0}ms 画面差异={change:0.0}");
+            return true;
+        }
+        finally
+        {
+            queued.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Frames captured back-to-back when a single-frame template check missed. Own-path capture
+    /// is ~0.5-0.7 s per frame (WindowsGraphicsCapture sync), so the burst is capped at three
+    /// frames and a 1.2 s budget: it must stay well below the cost of one retry frame.
+    /// </summary>
+    private const int BurstCaptureFrames = 3;
+
+    private static readonly TimeSpan BurstCaptureBudget = TimeSpan.FromMilliseconds(1200);
+
+    private static readonly TimeSpan BurstCaptureTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Best match across a short capture burst. Returns null when the frame source cannot
+    /// capture (tests, unsupported targets) or nothing reaches the threshold.
+    /// </summary>
+    private static async ValueTask<FeatureBox?> TryBurstMatchFeatureAsync(
+        ChaosModePage page,
+        string featureName,
+        RelativeRegion region,
+        double threshold,
+        CancellationToken cancellationToken)
+    {
+        if (page.Context.FeatureMatcher is not { } matcher)
+        {
+            return null;
+        }
+
+        var searchRegion = new FeatureSearchRegion(
+            region.Left,
+            region.Top,
+            region.Right,
+            region.Bottom);
+        FeatureBox? best = null;
+        var started = Stopwatch.GetTimestamp();
+        for (var index = 0; index < BurstCaptureFrames; index++)
+        {
+            if (index > 0 && Stopwatch.GetElapsedTime(started) > BurstCaptureBudget)
+            {
+                page.Context.LogDebug(
+                    $"连拍已达到时间预算 {(int)BurstCaptureBudget.TotalMilliseconds}ms，提前结束。");
+                break;
+            }
+
+            var lease = await page.Context
+                .CaptureFrameNowAsync(BurstCaptureTimeout, cancellationToken)
+                .ConfigureAwait(false);
+            if (lease is not IBgraFrameLease bgra)
+            {
+                lease?.Dispose();
+                continue;
+            }
+
+            try
+            {
+                foreach (var hit in matcher.Find(bgra.Frame, featureName, searchRegion, threshold))
+                {
+                    if (best is null || hit.Confidence > best.Confidence)
+                    {
+                        best = hit;
+                    }
+                }
+            }
+            finally
+            {
+                lease.Dispose();
+            }
+        }
+
+        var elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        page.Context.LogDebug(
+            best is null
+                ? $"连拍 {BurstCaptureFrames} 帧未命中「{featureName}」，耗时 {elapsedMs:0}ms。"
+                : $"连拍 {BurstCaptureFrames} 帧命中「{featureName}」，最高分 {best.Confidence:0.0000}，耗时 {elapsedMs:0}ms。");
+        return best;
+    }
+
+    /// <summary>Feature switch lookup for a page (see <see cref="ChaosFeatureFlags"/>).</summary>
+    private static bool IsFeatureEnabled(ChaosModePage page, string featureId)
+        => ChaosFeatureFlags.IsEnabled(page.Context, featureId);
+
+    /// <summary>Consecutive stale blocks before the click is sent anyway (fail-open).</summary>
+    private const int ClickFreshnessMaxBlocks = 3;
+
+    /// <summary>Minimum gap between two footer-confirm clicks sent from the same page.</summary>
+    private static readonly TimeSpan FooterConfirmCooldown = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// Mean luminance change allowed **inside the control being clicked**, between the decision
+    /// frame and the newest frame. The global check above dilutes local changes: on the loot
+    /// dialog the whole-screen difference was 0.4 while the button itself had already vanished
+    /// (the dialog closed and the inventory showed through), so the click hit an item icon and
+    /// opened its detail page.
+    ///
+    /// Live calibration (2026-10-29): the real "control vanished" case measures 47.5, while an
+    /// idle rest/meditation icon that pulses measures 16.5–29.8 with a whole-screen difference
+    /// below 10. The old 15 refused those legitimate clicks — two rest clicks in a row and the
+    /// equipment member selection were dropped on static pages — so the bar is 35: it still
+    /// refuses a genuinely replaced control and no longer mistakes an animation for one.
+    /// </summary>
+    private const double ClickRegionMaeThreshold = 35.0;
+
+    /// <summary>
+    /// Compares a small window around the click point between two frames, as a 16x8 grid of
+    /// mean luminance. Cheap enough to run on every click, and local enough to notice that the
+    /// control under the cursor was replaced.
+    /// </summary>
+    internal static double? MeasureRegionChange(
+        BgraFrame before,
+        BgraFrame after,
+        RelativePoint center,
+        OcrTextRegion? labelRegion = null)
+    {
+        if (before.Width <= 0 || before.Height <= 0
+            || before.Width != after.Width || before.Height != after.Height)
+        {
+            return null;
+        }
+
+        int left;
+        int right;
+        int top;
+        int bottom;
+        if (labelRegion is { Width: > 0, Height: > 0 } label)
+        {
+            // Verify exactly the evidence the decision was based on: the label box itself.
+            // A fixed window around the click point can land on a card border that looks the
+            // same for every card, which is how a rerolled memory card slipped through.
+            var marginX = Math.Max(2, label.Width / 10);
+            var marginY = Math.Max(2, label.Height / 10);
+            left = Math.Clamp(label.X - marginX, 0, before.Width - 1);
+            right = Math.Clamp(label.X + label.Width + marginX, left + 1, before.Width);
+            top = Math.Clamp(label.Y - marginY, 0, before.Height - 1);
+            bottom = Math.Clamp(label.Y + label.Height + marginY, top + 1, before.Height);
+        }
+        else
+        {
+            var halfWidth = Math.Max(8, (int)(before.Width * 0.05));
+            var halfHeight = Math.Max(8, (int)(before.Height * 0.035));
+            var centerX = (int)(center.X * before.Width);
+            var centerY = (int)(center.Y * before.Height);
+            left = Math.Clamp(centerX - halfWidth, 0, before.Width - 1);
+            right = Math.Clamp(centerX + halfWidth, left + 1, before.Width);
+            top = Math.Clamp(centerY - halfHeight, 0, before.Height - 1);
+            bottom = Math.Clamp(centerY + halfHeight, top + 1, before.Height);
+        }
+
+        const int gridX = 16;
+        const int gridY = 8;
+        double total = 0;
+        var cells = 0;
+        for (var gy = 0; gy < gridY; gy++)
+        {
+            var y0 = top + ((bottom - top) * gy / gridY);
+            var y1 = top + ((bottom - top) * (gy + 1) / gridY);
+            for (var gx = 0; gx < gridX; gx++)
+            {
+                var x0 = left + ((right - left) * gx / gridX);
+                var x1 = left + ((right - left) * (gx + 1) / gridX);
+                double sumBefore = 0;
+                double sumAfter = 0;
+                var samples = 0;
+                for (var y = y0; y < y1; y++)
+                {
+                    var row = y * before.Stride;
+                    for (var x = x0; x < x1; x++)
+                    {
+                        var offset = row + (x * 4);
+                        sumBefore += (before.Pixels[offset] + before.Pixels[offset + 1] + before.Pixels[offset + 2]) / 3.0;
+                        sumAfter += (after.Pixels[offset] + after.Pixels[offset + 1] + after.Pixels[offset + 2]) / 3.0;
+                        samples++;
+                    }
+                }
+
+                if (samples == 0)
+                {
+                    continue;
+                }
+
+                total += Math.Abs((sumAfter / samples) - (sumBefore / samples));
+                cells++;
+            }
+        }
+
+        return cells == 0 ? null : total / cells;
+    }
+
+    /// <summary>
+    /// Compare the highest-scoring decision frame with the newest captured frame. The pipeline
+    /// needs ~2 s per frame, so without this check a click can land on a screen that has
+    /// already changed — the "clicked rest but hit training / shop entrance" failures.
+    /// Returns null when the source cannot peek (never blocks the click then).
+    /// </summary>
+    private static double? MeasureChangeSinceDecisionFrame(ChaosModePage page, out FrameLease? freshLease)
+    {
+        freshLease = page.Context.TryPeekLatestFrame();
+        if (freshLease is not IBgraFrameLease fresh || freshLease.Sequence <= page.FrameSequence)
+        {
+            return null;
+        }
+
+        var after = Automation.Core.Diagnostics.FrameSignature.Compute(fresh.Frame);
+        var before = Automation.Core.Diagnostics.FrameSignature.Compute(page.Frame);
+        var difference = after.MeanAbsoluteDifference(before);
+        return double.IsNaN(difference) ? null : difference;
+    }
+
+    /// <summary>
+    /// Labels that must never be clicked: 训练 is either disabled («无法使用») or leads to a
+    /// training page no route recognises, and 无法使用 marks a greyed-out control.
+    /// </summary>
+    internal static bool IsForbiddenClickTargetText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        return text.Contains("训练", StringComparison.Ordinal)
+               || text.Contains("無法使用", StringComparison.Ordinal)
+               || text.Contains("无法使用", StringComparison.Ordinal);
+    }
+
     private static async ValueTask ClickPointAsync(
         ChaosModePage page,
         RelativePoint point,
         string message,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool ignoreRegionChange = false,
+        TimeSpan? maximumFrameAge = null)
     {
         var clamped = point.Clamp();
-        page.Context.LogInfo($"{message}，点击 ({clamped.X:0.000}, {clamped.Y:0.000})。", "activity");
-        await page.Context.ClickRelativeAsync(clamped, cancellationToken).ConfigureAwait(false);
-        page.MarkInputDispatched();
+        ArmRouteGroup(page, message);
+
+        // A page that is about to change must not be clicked on a frame captured before the
+        // change: the click then lands on whatever replaced it (observed: the member-confirm
+        // click of the copy flow landing on the next page's 跳过 and silently abandoning the
+        // copy reward). Callers that act right before a known transition pass a tight age.
+        if (maximumFrameAge is { } maxAge
+            && page.Observation.CapturedAt != default
+            && DateTimeOffset.Now - page.Observation.CapturedAt > maxAge)
+        {
+            page.Context.LogInfo(
+                $"[click] stale-frame msg=\"{message}\" age={(DateTimeOffset.Now - page.Observation.CapturedAt).TotalMilliseconds:0}ms limit={maxAge.TotalMilliseconds:0}ms，本帧不点击，等新帧。",
+                "analysis");
+            return;
+        }
+
+        // 动作之后一律用新帧判断：本次画面变化是我们自己造成的，旧帧/旧识别不可再用。
+        if (page.State.SkipClickFreshnessOnce)
+        {
+            page.State.SkipClickFreshnessOnce = false;
+            page.State.ForceRecognitionRefresh = true;
+            page.Context.LogInfo(
+                $"[click] skip-check msg=\"{message}\" （本次画面变化由上一次动作造成）",
+                "analysis");
+            page.Context.LogInfo(
+                $"{message}，点击 ({clamped.X:0.000}, {clamped.Y:0.000})。",
+                "activity");
+            page.State.LastClickBlocked = false;
+            await page.Context.ClickRelativeAsync(clamped, cancellationToken).ConfigureAwait(false);
+            // 动作已发出：下一帧必须用新画面重新识别，不能再复用动作前的识别结果。
+            page.State.ForceRecognitionRefresh = true;
+            page.State.LastActionFrameSequence = page.FrameSequence;
+            return;
+        }
+
+        // Some controls must never be clicked, whatever route asked for the click. The camp
+        // screen carries a 训练 button that is either disabled (「无法使用」) or opens a page
+        // nothing recognises, so a stray click there wastes the turn and the bot then flails on
+        // an unknown selection screen.
+        var targetUnderPoint = FindBoxAtPoint(page, clamped.X, clamped.Y);
+        if (IsForbiddenClickTargetText(targetUnderPoint?.Text))
+        {
+            page.Context.LogInfo(
+                $"[click] blocked-forbidden msg=\"{message}\" target=\"{targetUnderPoint!.Text.Trim()}\" x={clamped.X:0.000} y={clamped.Y:0.000}",
+                "analysis");
+            page.State.LastClickBlocked = true;
+            page.Context.LogInfo(
+                $"落点是「{targetUnderPoint.Text.Trim()}」，属于禁止点击的控件，放弃本次点击「{message}」。",
+                "warning");
+            return;
+        }
+
+        // Frame age = how stale the evidence behind this click is. With a ~1 s OCR+route
+        // cycle a click can land well after the screen moved, which is the main way a
+        // click ends up on a control the handler never chose.
+        var frameAgeMs = (DateTimeOffset.Now - page.Observation.CapturedAt).TotalMilliseconds;
+
+        // A stale decision frame is only checked against whatever the capture loop produced;
+        // when nothing newer exists the old mechanism silently lets the click through. Pay one
+        // capture instead and compare, so a page that swapped in the meantime is never clicked.
+        if (!await EnsureClickScreenStillCurrentAsync(page, message, cancellationToken)
+                .ConfigureAwait(false))
+        {
+            return;
+        }
+
+        FrameLease? freshLease = null;
+        try
+        {
+            var screenChange = MeasureChangeSinceDecisionFrame(page, out freshLease);
+            // Local check: the control under the cursor must still look the same. A dialog
+            // closing under the click point changes almost nothing globally but everything
+            // locally, which is exactly how a confirm click landed on an inventory item.
+            var regionChange = freshLease is IBgraFrameLease freshFrame
+                ? MeasureRegionChange(page.Frame, freshFrame.Frame, clamped, targetUnderPoint?.Region)
+                : null;
+            var stale = screenChange is >= ClickFreshnessMaeThreshold
+                        || (!ignoreRegionChange && regionChange is >= ClickRegionMaeThreshold);
+            if (stale)
+            {
+                page.State.ConsecutiveStaleClickBlocks++;
+                page.Context.LogInfo(
+                    $"[click] blocked msg=\"{message}\" age={frameAgeMs:0}ms mae={screenChange?.ToString("0.0") ?? "-"} region={regionChange?.ToString("0.0") ?? "-"} blocks={page.State.ConsecutiveStaleClickBlocks}",
+                    "analysis");
+                if (page.State.ConsecutiveStaleClickBlocks < ClickFreshnessMaxBlocks)
+                {
+                    page.State.LastClickBlocked = true;
+                    page.Context.LogInfo(
+                        $"画面已变化（整屏差异={screenChange?.ToString("0.0") ?? "-"}，落点差异={regionChange?.ToString("0.0") ?? "-"}，帧龄={frameAgeMs:0}ms），放弃本次点击「{message}」，等待下一帧重新判断。",
+                        "warning");
+                    return;
+                }
+
+                page.Context.LogInfo(
+                    $"画面连续 {page.State.ConsecutiveStaleClickBlocks} 次判定已变化，为避免停摆仍执行点击「{message}」（帧龄={frameAgeMs:0}ms）。",
+                    "warning");
+            }
+
+            page.State.ConsecutiveStaleClickBlocks = 0;
+            var inputStarted = Stopwatch.GetTimestamp();
+            page.Context.LogInfo(
+                $"[click] ok msg=\"{message}\" x={clamped.X:0.000} y={clamped.Y:0.000} age={frameAgeMs:0}ms mae={screenChange?.ToString("0.0") ?? "-"} region={regionChange?.ToString("0.0") ?? "-"}",
+                "analysis");
+            page.Context.LogInfo(
+                $"{message}，点击 ({clamped.X:0.000}, {clamped.Y:0.000})，帧龄={frameAgeMs:0}ms，画面差异={screenChange?.ToString("0.0") ?? "-"}。",
+                "activity");
+            page.State.LastClickBlocked = false;
+            await page.Context.ClickRelativeAsync(clamped, cancellationToken).ConfigureAwait(false);
+            // The click line is written before the input call, so the dispatch cost was
+            // invisible; log it to attribute slow handlers (e.g. the event double tap).
+            page.Context.LogInfo(
+                $"[click] sent msg=\"{message}\" input={Stopwatch.GetElapsedTime(inputStarted).TotalMilliseconds:0}ms",
+                "analysis");
+            // 动作已发出：下一帧必须用新画面重新识别，不能再复用动作前的识别结果。
+            page.State.ForceRecognitionRefresh = true;
+            page.State.LastActionFrameSequence = page.FrameSequence;
+        }
+        finally
+        {
+            freshLease?.Dispose();
+        }
+
+        page.MarkInputDispatched(message);
     }
 
     private static async ValueTask PressKeyAsync(
@@ -1800,7 +2606,7 @@ public sealed partial class ChaosModeTask : ITaskModule
     {
         page.Context.LogInfo($"{message}，按键 {key}。", "activity");
         await page.Context.KeyAsync(key, cancellationToken).ConfigureAwait(false);
-        page.MarkInputDispatched();
+        page.MarkInputDispatched(message);
     }
 
     private static OcrTextLine? FindText(
@@ -1834,19 +2640,24 @@ public sealed partial class ChaosModeTask : ITaskModule
         double relativeY)
         => page.Classification.FindBoxAtPoint(relativeX, relativeY);
 
+    private static string TruncateForLog(string value, int max)
+        => value.Length <= max ? value : value[..max] + "…";
+
     private static IReadOnlyList<FeatureBox> FindFeatures(
         ChaosModePage page,
         string featureName,
         RelativeRegion? region = null,
-        double? threshold = null)
-        => page.Classification.FindFeatures(featureName, region, threshold);
+        double? threshold = null,
+        FeatureScaleRange? scales = null)
+        => page.Classification.FindFeatures(featureName, region, threshold, scales);
 
     private static FeatureBox? FindFeatureOne(
         ChaosModePage page,
         string featureName,
         RelativeRegion? region = null,
-        double? threshold = null)
-        => FindFeatures(page, featureName, region, threshold)
+        double? threshold = null,
+        FeatureScaleRange? scales = null)
+        => FindFeatures(page, featureName, region, threshold, scales)
             .OrderByDescending(feature => feature.Confidence)
             .FirstOrDefault();
 
@@ -1931,6 +2742,9 @@ public sealed partial class ChaosModeTask : ITaskModule
         {
             "点击屏幕" when traditional => ["点击屏幕", "點擊屏幕", "点击画面", "點擊畫面"],
             "点击屏幕" => ["点击屏幕", "點擊屏幕"],
+            "点击屏幕可关闭" when traditional =>
+                ["点击屏幕可关闭", "點擊屏幕可關閉", "点击屏幕关闭", "點擊屏幕關閉"],
+            "点击屏幕可关闭" => ["点击屏幕可关闭", "點擊屏幕可關閉"],
             "纯白的记忆" when traditional => ["纯白的记忆", "純白的記憶", "纯白记忆", "純白記憶"],
             "纯白的记忆" => ["纯白的记忆", "純白的記憶"],
             "选择铭刻的记忆" when traditional => ["选择铭刻的记忆", "選擇銘刻的記憶", "选择铭刻记忆", "選擇銘刻記憶"],
@@ -2035,15 +2849,39 @@ public sealed partial class ChaosModeTask : ITaskModule
         };
     }
 
-    private static bool CleanMatch(string? actual, string target)
+    internal static bool CleanMatch(string? actual, string target)
     {
         if (string.IsNullOrWhiteSpace(actual) || string.IsNullOrWhiteSpace(target))
         {
             return false;
         }
 
-        return string.Equals(CleanText(actual), CleanText(target), StringComparison.Ordinal);
+        var observed = CleanText(actual);
+        var expected = CleanText(target);
+        if (string.Equals(observed, expected, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        // OCR merges a counted badge into the label: the claim button reads "获得3" when three
+        // rewards are pending, so an exact comparison against "获得" fails and the whole page
+        // goes unrecognised. Strip a trailing number from the *observed* text only, and only
+        // when the expected label does not itself end with a digit — that keeps genuinely
+        // different labels ("闪光" vs "重新闪光", "第1层" vs "第2层") apart.
+        if (expected.Length == 0 || char.IsDigit(expected[^1]))
+        {
+            return false;
+        }
+
+        var trimmed = observed.TrimEnd(DigitCharacters);
+        return trimmed.Length > 0
+               && !string.Equals(trimmed, observed, StringComparison.Ordinal)
+               && string.Equals(trimmed, expected, StringComparison.Ordinal);
     }
+
+    private static readonly char[] DigitCharacters =
+        ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+         '０', '１', '２', '３', '４', '５', '６', '７', '８', '９'];
 
     private static string CleanText(string value)
     {
@@ -2156,20 +2994,75 @@ public sealed partial class ChaosModeTask : ITaskModule
             return false;
         }
 
+        // A rest area is not supposed to change pages: the only reliable success signal is
+        // that the free-rest offer disappears. Waiting for a "page change" here made the run
+        // sit on the rest page for the whole timeout and then re-arm the click. Two frames are
+        // required so one OCR miss right after the click cannot end the wait early.
+        if (!HasFreeRestOffer(page))
+        {
+            if (page.State.IncrementRecognitionMiss(RestCompletionActionKey) >= 2)
+            {
+                page.State.AwaitingRestConfirmation = false;
+                page.State.RestConfirmationStartedAt = default;
+                page.State.ResetRecognitionMiss(RestCompletionActionKey);
+                page.Context.LogInfo("休息已完成：免费休息标签已消失，结束等待。", "activity");
+                return false;
+            }
+        }
+        else
+        {
+            page.State.ResetRecognitionMiss(RestCompletionActionKey);
+        }
+
         if (DateTimeOffset.Now - page.State.RestConfirmationStartedAt < RestConfirmationTimeout)
         {
-            page.Context.LogInfo("已发送休息操作，等待确认弹窗，暂不执行跳过或其他页面动作。", "activity");
+            page.Context.LogInfo("已发送休息操作，等待确认弹窗或页面切换。", "activity");
             return true;
         }
 
         page.State.AwaitingRestConfirmation = false;
         page.State.RestConfirmationStartedAt = default;
-        page.Context.LogInfo("等待休息确认超时，恢复当前页面识别。", "warning");
+        page.Context.LogInfo(
+            "休息确认后页面仍未变化，恢复休息判断并允许重新点击。",
+            "warning");
         return false;
     }
 
+    /// <summary>Free-rest offer: the 「免费」 tag next to the rest button.</summary>
+    private static bool HasFreeRestOffer(ChaosModePage page)
+        => FindFreeRestBox(page) is not null;
+
+    /// <summary>Recognition-miss key used to debounce "the free-rest tag is gone".</summary>
+    private const string RestCompletionActionKey = "rest-completion";
+
+    /// <summary>OCR region that carries the free-rest tag on the rest page.</summary>
+    private static readonly RelativeRegion FreeRestTagRegion = new(0.154, 0.602, 0.359, 0.847);
+
+    private static OcrTextLine? FindFreeRestBox(ChaosModePage page)
+        => FindOcrBoxes(page, FreeRestTagRegion)
+            .FirstOrDefault(line =>
+                line.Text.Contains("免费", StringComparison.Ordinal)
+                || line.Text.Contains("免費", StringComparison.Ordinal));
+
     private static string ResolveActionBoundaryKey(string routeId, ChaosModePage page)
     {
+        if (string.Equals(routeId, "card-assign", StringComparison.Ordinal))
+        {
+            if (page.State.CardAssignmentConfirmClickedFrameSequence > 0)
+            {
+                return $"card-assign-confirm-{page.State.CardAssignmentConfirmClickedFrameSequence}";
+            }
+
+            return page.State.CardAssignmentMemberClickedFrameSequence > 0
+                ? "card-assign-confirm"
+                : "card-assign-select";
+        }
+
+        if (string.Equals(routeId, "event-task", StringComparison.Ordinal))
+        {
+            return ResolveEventTaskActionKey(page);
+        }
+
         if (string.Equals(routeId, "snow-season", StringComparison.Ordinal))
         {
             return $"{ResolveSnowSeasonActionStage(page)}-{page.State.SnowSeasonInputVersion}";
@@ -2243,6 +3136,8 @@ public sealed partial class ChaosModeTask : ITaskModule
             return true;
         }
 
+        ResolveVaultInteriorResponse(page);
+
         if (!IsRouteSelectionPage(page) && page.State.EnterNewNode)
         {
             page.State.EnterNewNode = false;
@@ -2270,6 +3165,10 @@ public sealed partial class ChaosModeTask : ITaskModule
             page.State.ResetCardSelectionSearch();
         }
 
+        if (routes.All(route => !string.Equals(route.Id, "card-assign", StringComparison.Ordinal)))
+        {
+            page.State.ResetCardAssignmentFlow();
+        }
 
         if (routes.Count == 0)
         {
@@ -2312,13 +3211,22 @@ public sealed partial class ChaosModeTask : ITaskModule
         }
 
         var actionKey = ResolveActionBoundaryKey(route.Id, page);
-        var retryAfterFrames = route.ActionRetryAfterFrames?.Invoke(page);
+        var retryAfterFrames = route.ActionRetryAfterFrames?.Invoke(page)
+            ?? GetActionRecoveryWaitFrames(page);
         var recoveryAfterFrames = GetActionRecoveryWaitFrames(page);
+        var actionMaxAttempts = route.ActionMaxAttemptsResolver?.Invoke(page)
+            ?? route.ActionMaxAttempts;
+        if (actionMaxAttempts < 1)
+        {
+            throw new InvalidOperationException(
+                $"Route {route.Id} resolved an invalid action attempt limit: {actionMaxAttempts}.");
+        }
+
         var actionDecision = page.ActionArbiter.TryBeginPageAction(
             actionKey,
             page.Observation,
             retryAfterFrames,
-            PageActionMaxAttempts,
+            actionMaxAttempts,
             route.Id,
             recoveryAfterFrames);
         if (actionDecision.Kind == PageActionDecisionKind.SuppressDuplicate)
@@ -2338,13 +3246,18 @@ public sealed partial class ChaosModeTask : ITaskModule
         {
             page.ActionArbiter.MarkPageActionSent(actionKey, page.Observation);
         }
+        else
+        {
+            // A consumer may deliberately observe and wait without dispatching input.
+            // Release the provisional gate so later frames can continue processing.
+            page.ActionArbiter.CancelPageAction(actionKey, page.Observation);
+        }
 
         if (handled)
         {
             return true;
         }
 
-        page.ActionArbiter.CancelPageAction(actionKey, page.Observation);
         return !route.AllowFallbackWhenUnhandled;
     }
 
@@ -2354,7 +3267,7 @@ public sealed partial class ChaosModeTask : ITaskModule
         PageActionDecision decision)
     {
         page.State.ResetRecognitionMiss(actionKey);
-        if (string.Equals(actionKey, "event-task", StringComparison.Ordinal))
+        if (actionKey.StartsWith("event-task", StringComparison.Ordinal))
         {
             ClearPendingEventOption(page.State);
         }
@@ -2382,6 +3295,7 @@ public sealed partial class ChaosModeTask : ITaskModule
         Action? requestCenterConfirmationProbe = null) : IDisposable
     {
         private ChaosModeFrameClassification? _classification;
+        private bool _expectsCenterConfirmation;
 
         public TaskContext Context { get; } = context;
         public BgraFrame Frame { get; } = frame;
@@ -2399,10 +3313,20 @@ public sealed partial class ChaosModeTask : ITaskModule
 
         public ChaosRunState State { get; } = state;
         public int DispatchedInputCount { get; private set; }
-        public void MarkInputDispatched() => DispatchedInputCount++;
+        public string LastDispatchedActionDescription { get; private set; } = string.Empty;
+        public bool LastDispatchedActionExpectsCenterConfirmation { get; private set; }
+
+        public void MarkInputDispatched(string description)
+        {
+            DispatchedInputCount++;
+            LastDispatchedActionDescription = description;
+            LastDispatchedActionExpectsCenterConfirmation = _expectsCenterConfirmation;
+            _expectsCenterConfirmation = false;
+        }
 
         public void ExpectCenterConfirmationAfterAction(string reason)
         {
+            _expectsCenterConfirmation = true;
             if (requestCenterConfirmationProbe is null)
             {
                 return;
@@ -2451,14 +3375,16 @@ public sealed partial class ChaosModeTask : ITaskModule
         ChaosModePage page,
         CancellationToken cancellationToken)
     {
+        page.State.ResetVaultFlow();
+        page.State.CompleteShopEntryTransition();
+        page.State.SnowRestActivityFlashProbeFrames = 0;
+        page.State.PendingEventLanding = false;
         page.State.BattleEvent.Complete();
         page.State.EnterNewNode = true;
         page.State.FlashOrRest = true;
+        page.State.Shop = page.Context.GetTaskConfig("进入商店", false);
+        page.State.ShopRestNodeStateInitialized = false;
         ClearPendingEventOption(page.State);
-        if (page.Context.GetTaskConfig("进入商店", false))
-        {
-            page.State.Shop = true;
-        }
 
         page.Context.LogInfo("检测到路线选择页面，按优先级选择节点。", "activity");
 
@@ -2586,6 +3512,9 @@ public sealed partial class ChaosModeTask : ITaskModule
         var clickX = center.X - 0.095;
         var clickY = center.Y - 0.0065;
         page.State.NodeType = chosen.NodeType;
+        page.State.NodeHasShop = chosen.SpecialFeatures
+            .Any(feature => feature.Contains("shop", StringComparison.OrdinalIgnoreCase));
+        page.State.PendingEventLanding = string.Equals(chosen.NodeType, "事件", StringComparison.Ordinal);
         page.Context.LogInfo(
             $"点击「{chosen.NodeType}」节点，特殊标志=[{string.Join(", ", chosen.SpecialFeatures)}]。",
             "activity");
@@ -2933,11 +3862,25 @@ public sealed partial class ChaosModeTask : ITaskModule
         {
             if (!isInstallPage)
             {
-                page.Context.LogDebug("装备选择已确认，等待安装或主战员分配页面。");
-                return true;
+                var recoveryAfterFrames = GetActionRecoveryWaitFrames(page);
+                if (page.FrameSequence - page.State.EquipmentChoiceConfirmFrameSequence
+                    < recoveryAfterFrames)
+                {
+                    page.Context.LogDebug("装备选择已确认，等待安装或主战员分配页面。");
+                    return true;
+                }
+
+                page.Context.LogInfo(
+                    $"装备选择确认后连续 {recoveryAfterFrames} 帧未进入后续页面，释放等待状态并重新识别。",
+                    "warning");
+                page.State.EquipmentChoiceConfirmAwaitingAllocation = false;
+                page.State.EquipmentChoiceConfirmFrameSequence = 0;
+                page.State.ResetRecognitionMiss(EquipmentInstallTransitionActionKey);
+                return false;
             }
 
             page.State.EquipmentChoiceConfirmAwaitingAllocation = false;
+            page.State.EquipmentChoiceConfirmFrameSequence = 0;
             page.State.ResetRecognitionMiss(EquipmentInstallTransitionActionKey);
         }
 
@@ -2962,6 +3905,7 @@ public sealed partial class ChaosModeTask : ITaskModule
                 .ConfigureAwait(false);
             page.State.EquipmentChoiceAwaitingInstall = false;
             page.State.EquipmentChoiceConfirmAwaitingAllocation = true;
+            page.State.EquipmentChoiceConfirmFrameSequence = page.FrameSequence;
             page.State.ResetRecognitionMiss(EquipmentInstallTransitionActionKey);
             return true;
         }
@@ -3097,9 +4041,35 @@ public sealed partial class ChaosModeTask : ITaskModule
                     return true;
                 }
 
-                page.Context.LogDebug(
-                    $"安装装备确认已发送，同一安装页只点击一次，等待页面变化。帧 #{page.FrameSequence}。");
-                return true;
+                // Give the install animation more time than the generic recovery window: the
+                // page stayed up for 5 frames and the code re-clicked 确认 on a screen that was
+                // already switching.
+                var recoveryAfterFrames = Math.Max(
+                    GetActionRecoveryWaitFrames(page),
+                    EquipmentConfirmRetryFrames);
+                if (page.FrameSequence - page.State.EquipmentInstallConfirmClickedFrameSequence
+                    < recoveryAfterFrames)
+                {
+                    page.Context.LogDebug(
+                        $"安装装备确认已发送，等待页面变化或自动恢复。帧 #{page.FrameSequence}。");
+                    return true;
+                }
+
+                if (page.State.EquipmentInstallConfirmAttempts >= MaxEquipmentConfirmAttempts)
+                {
+                    page.Context.LogInfo(
+                        $"安装装备确认已尝试 {page.State.EquipmentInstallConfirmAttempts} 次仍未离开当前页，回退本次装备记录并重新选择主战员。",
+                        "warning");
+                    CompleteEquipmentInstallAttempt(page, installed: false);
+                    page.State.BossEquipmentRewardAwaitingAllocation = false;
+                    return true;
+                }
+
+                page.Context.LogInfo(
+                    $"安装装备确认后连续 {recoveryAfterFrames} 帧未离开当前页，释放本次确认状态并重新点击确认。",
+                    "warning");
+                page.State.EquipmentInstallConfirmAttempts = 0;
+                page.State.EquipmentInstallConfirmClickedFrameSequence = 0;
             }
 
             var waitRounds = Math.Clamp(
@@ -3137,11 +4107,16 @@ public sealed partial class ChaosModeTask : ITaskModule
             }
 
 
-            var activeByColor = IsButtonActive(page.Frame, confirmBox);
-            if (!activeByColor)
+            // Grey means no member is selected. Clicking it did nothing and the following
+            // frames logged "确认后连续 N 帧未离开" until the run stalled.
+            var confirmState = FindFooterConfirmButtonState(page);
+            if (confirmState.State == ConfirmButtonState.Disabled)
             {
-                page.Context.LogDebug(
-                    "安装装备确认按钮的颜色探测结果为灰色；当前已完成选人，按 OCR 确认文本继续执行确认。");
+                page.Context.LogInfo(
+                    "安装装备确认按钮为灰色（未选中主战员），回到选人重新选择。",
+                    "warning");
+                CompleteEquipmentInstallAttempt(page, installed: false);
+                return true;
             }
 
             await ClickFooterConfirmAsync(
@@ -3150,6 +4125,14 @@ public sealed partial class ChaosModeTask : ITaskModule
                     "安装装备确认",
                     cancellationToken)
                 .ConfigureAwait(false);
+            if (page.State.LastClickBlocked)
+            {
+                page.Context.LogInfo(
+                    "安装装备确认点击被画面校验拦下，本次不计入确认尝试，等待下一帧。",
+                    "warning");
+                return true;
+            }
+
             page.State.EquipmentInstallConfirmAttempts++;
             page.State.EquipmentInstallConfirmClickedFrameSequence = page.FrameSequence;
             page.State.ResetRecognitionMiss(EquipmentInstallConfirmWaitActionKey);
@@ -3198,11 +4181,39 @@ public sealed partial class ChaosModeTask : ITaskModule
             0.5);
         if (candidate is null)
         {
-            page.Context.LogInfo("未能识别待安装装备的名称或类型，等待下一帧重新识别。", "warning");
+            // The install page's name/type text can be missing from the recognition taken
+            // while the page was still animating. Without a forced refresh the loop keeps
+            // reusing that miss (mae < 5) and the run sits on this page forever, which is
+            // exactly what "卡在安装装备页" looked like.
+            var candidateMiss = page.State.IncrementRecognitionMiss(
+                EquipmentInstallCandidateMissKey);
+            page.Context.LogInfo(
+                $"未能识别待安装装备的名称或类型，等待下一帧重新识别（已请求强制刷新，{candidateMiss}/{EquipmentInstallCandidateMissLimit}）。",
+                "warning");
             if (isPurchasePage)
             {
                 await ClickTextAsync(page, cancelBox!, "取消购买装备", cancellationToken).ConfigureAwait(false);
                 return true;
+            }
+
+            if (candidateMiss >= EquipmentInstallCandidateMissLimit)
+            {
+                page.State.ResetRecognitionMiss(EquipmentInstallCandidateMissKey);
+                var bailoutRefine = FindRefineBox(page);
+                if (bailoutRefine is not null)
+                {
+                    page.Context.LogInfo(
+                        "多次无法识别待安装装备，改为提炼本次装备，避免停在本页。",
+                        "warning");
+                    await ClickTextAsync(
+                            page,
+                            bailoutRefine,
+                            "无法识别装备，点击提炼",
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                    page.State.BossEquipmentRewardAwaitingAllocation = false;
+                    return true;
+                }
             }
 
             return false;
@@ -3231,6 +4242,36 @@ public sealed partial class ChaosModeTask : ITaskModule
         var slot = candidate.Slot;
         var currentName = page.State.EquipmentNames[slot];
         var currentQuality = page.State.EquipmentQualities[slot];
+        if (currentQuality.Length == 0 && currentName.Length == 0)
+        {
+            // 槽位里已经有彩色图标 = 已经穿了装备，但这一局还没记录它的品质：
+            // 先按颜色猜一次，猜不出就标记为"占用/未知"，避免用任意装备覆盖需求装备。
+            var slotX = EquipmentSlotIconX[slot];
+            var guessed = ChaosEquipmentLogic.GuessQualityFromSlot(page.Frame, slotX, MemberSlotIconY);
+            if (guessed.Length > 0)
+            {
+                currentQuality = guessed;
+                page.Context.LogInfo(
+                    $"{slot + 1}号位已有装备，按图标颜色推断品质为「{guessed}」。",
+                    "activity");
+            }
+            else if (ChaosEquipmentLogic.IsSlotOccupied(page.Frame, slotX, MemberSlotIconY)
+                     && candidate.Rank is null)
+            {
+                // 配置里点名的装备不受这条限制：宁可覆盖也要拿到需求装备。
+                page.Context.LogInfo(
+                    $"{slot + 1}号位已有装备但无法判断品质，且「{candidate.Name}」不是配置目标，本次不覆盖。",
+                    "warning");
+                return true;
+            }
+            else if (candidate.Rank is not null)
+            {
+                page.Context.LogInfo(
+                    $"{slot + 1}号位已有装备但品质未知，但「{candidate.Name}」是配置目标装备，允许替换。",
+                    "activity");
+            }
+        }
+
         var otherSlotQualities = page.State.EquipmentQualities
             .Where((_, index) => index != slot)
             .ToArray();
@@ -3243,25 +4284,16 @@ public sealed partial class ChaosModeTask : ITaskModule
         if (decision.ShouldInstall && preferredMemberIndex is int preferredIndex)
         {
             var chosen = memberTags[preferredIndex];
-            if (!tracksTargetMember || targetMemberIndex is not null)
-            {
-                if (isPurchasePage)
-                {
-                    page.State.EquipmentNames[slot] = candidate.Name;
-                    page.State.EquipmentDescriptions[slot] = candidate.Description;
-                    page.State.EquipmentQualities[slot] = candidate.Quality;
-                }
-                else
-                {
-                    BeginEquipmentInstallAttempt(page, slot, candidate);
-                }
-            }
             var clickY = (chosen.Region.Y + (chosen.Region.Height / 2d)) / page.Frame.Height;
             var targetLabel = targetMemberIndex is int matchedIndex
                 ? $"刷存档主战员（第{matchedIndex + 1}号）"
                 : "第1号主战员";
+            page.State.ObtainedEquipment.Add(
+                $"{slot + 1}号位「{candidate.Name}」({candidate.Quality}) 替换「{(currentName.Length == 0 ? "未知" : currentName)}」({(currentQuality.Length == 0 ? "未知" : currentQuality)})");
             page.Context.LogInfo(
-                $"{slot + 1}号位装备「{candidate.Name}」优于当前装备「{currentName}」，原因={decision.Reason}，安装给{targetLabel}。",
+                $"{slot + 1}号位装备「{candidate.Name}」({candidate.Quality}) 优于当前装备"
+                + $"「{(currentName.Length == 0 ? "未知" : currentName)}」({(currentQuality.Length == 0 ? "未知" : currentQuality)})，"
+                + $"原因={decision.Reason}，安装给{targetLabel}。",
                 "activity");
             await ClickPointAsync(
                     page,
@@ -3269,17 +4301,30 @@ public sealed partial class ChaosModeTask : ITaskModule
                     $"安装{slot + 1}号位装备",
                     cancellationToken)
                 .ConfigureAwait(false);
-            if (!isPurchasePage)
+
+            // The freshness check can drop this click (the install page keeps animating). The
+            // install attempt must only start after the member click really reached the game:
+            // recording it anyway made the next frame take the "member already selected" path
+            // and click a still-disabled 确认 button until the run was stuck.
+            if (page.State.LastClickBlocked)
             {
-                BeginEquipmentInstallConfirmation(page);
+                page.Context.LogInfo(
+                    "主战员选择点击被画面校验拦下，本帧不记录选人、不进入确认阶段，等待下一帧重新选择主战员。",
+                    "warning");
+                return true;
             }
 
             if (isPurchasePage)
             {
+                page.State.EquipmentNames[slot] = candidate.Name;
+                page.State.EquipmentDescriptions[slot] = candidate.Description;
+                page.State.EquipmentQualities[slot] = candidate.Quality;
                 await ClickTextAsync(page, purchaseBox!, "购买装备", cancellationToken).ConfigureAwait(false);
                 return true;
             }
 
+            // Records the rollback snapshot, applies the slot state and starts confirmation.
+            BeginEquipmentInstallAttempt(page, slot, candidate);
             return true;
         }
 
@@ -3299,6 +4344,14 @@ public sealed partial class ChaosModeTask : ITaskModule
                     "安装装备给其他主战员",
                     cancellationToken)
                 .ConfigureAwait(false);
+            if (page.State.LastClickBlocked)
+            {
+                page.Context.LogInfo(
+                    "主战员选择点击被画面校验拦下，本帧不记录选人、不进入确认阶段，等待下一帧重新选择主战员。",
+                    "warning");
+                return true;
+            }
+
             if (!isPurchasePage)
             {
                 BeginEquipmentInstallConfirmation(page);
@@ -3505,40 +4558,221 @@ public sealed partial class ChaosModeTask : ITaskModule
         => FindOcrBoxes(page, new RelativeRegion(0.522, 0.879, 0.999, 0.996))
             .FirstOrDefault(line => ContainsAny(page, line, "提炼"));
 
+    /// <summary>
+    /// Top-right credit counter. Probed as a narrow band instead of two points: a single
+    /// point misses whenever the OCR box drifts a few pixels, and a failed read returns 0,
+    /// which makes every shop item look unaffordable and drives the shop into "nothing to
+    /// do -&gt; leave" on a full purse.
+    /// </summary>
+    private static readonly RelativeRegion CreditCounterRegion = new(0.688, 0.018, 0.872, 0.100);
+
     private static int GetCurrentCredit(ChaosModePage page)
     {
-        var credit = 0;
-        foreach (var point in new[] { (X: 0.794, Y: 0.054), (X: 0.734, Y: 0.053) })
+        if (TryParseCreditFromLines(FindOcrBoxes(page, CreditCounterRegion), page, out var credit))
         {
-            var box = FindBoxAtPoint(page, point.X, point.Y);
-            if (box is not null && int.TryParse(box.Text.Trim(), out var value) && value > credit)
+            return credit;
+        }
+
+        // Full-frame OCR downsamples 1600x900 to a 960 long side, which turns this 56x33 gold
+        // counter into ~33x20 px and reads "610" as "[ba0". Re-run OCR on the crop at native
+        // resolution (the detector never downscales a small crop) before giving up.
+        var zoomed = RecognizeSmallRegion(page, CreditCounterRegion, scale: 2);
+        if (TryParseCreditFromLines(zoomed, page, out credit))
+        {
+            page.Context.LogDebug($"[credit] 整帧未识别，小区域识别成功：{credit}。");
+            return credit;
+        }
+
+        page.Context.LogInfo(
+            $"信用点未识别（区域原文={(zoomed.Count == 0 ? "<空>" : string.Join("|", zoomed.Select(line => line.Text)))}），本轮按 0 处理，可能跳过全部商店商品。",
+            "warning");
+        return 0;
+    }
+
+    private static bool TryParseCreditFromLines(
+        IReadOnlyList<OcrTextLine> lines,
+        ChaosModePage page,
+        out int credit)
+    {
+        credit = 0;
+        var bestDistance = double.MaxValue;
+        foreach (var line in lines)
+        {
+            var digits = new string(line.Text.Where(char.IsDigit).ToArray());
+            if (digits.Length is 0 or > 6 || !int.TryParse(digits, out var value) || value <= 0)
             {
+                continue;
+            }
+
+            var centerX = (line.Region.X + (line.Region.Width / 2d)) / page.Frame.Width;
+            var distance = Math.Abs(centerX - 0.743);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
                 credit = value;
             }
         }
 
-        return credit;
+        return credit > 0;
     }
 
-    private static int? ParseDiscountedPrice(string priceText)
+    /// <summary>
+    /// OCR a single small region at native resolution. Full-frame OCR downsamples the whole
+    /// screen (960 long side), which destroys small decorative digits like the credit counter,
+    /// shop prices or the battle hand count. Cropping first keeps them at full pixel size.
+    /// Coordinates are mapped back into the source frame.
+    /// </summary>
+    private static IReadOnlyList<OcrTextLine> RecognizeSmallRegion(
+        ChaosModePage page,
+        RelativeRegion region,
+        int scale = 1)
     {
-        priceText = priceText.Trim();
-        if (!Regex.IsMatch(priceText, @"^\d+$"))
+        var ocr = page.Context.Ocr;
+        // Only the production PP-OCR engine can be asked for an extra pass: test providers are
+        // scripted sequences and would have their expected call order consumed by this probe.
+        if (ocr is not IOcrDiagnosticsProvider || page.Frame.Width <= 0 || page.Frame.Height <= 0)
+        {
+            return [];
+        }
+
+        var left = (int)Math.Clamp(region.Left * page.Frame.Width, 0, page.Frame.Width - 1);
+        var top = (int)Math.Clamp(region.Top * page.Frame.Height, 0, page.Frame.Height - 1);
+        var right = (int)Math.Clamp(region.Right * page.Frame.Width, left + 1, page.Frame.Width);
+        var bottom = (int)Math.Clamp(region.Bottom * page.Frame.Height, top + 1, page.Frame.Height);
+        var width = right - left;
+        var height = bottom - top;
+
+        var cropped = page.Frame.Crop(left, top, width, height);
+        var factor = Math.Clamp(scale, 1, 4);
+        var input = factor == 1 ? cropped : ScaleBgra(cropped, factor);
+        var result = ocr.Recognize(input);
+
+        return result.Lines
+            .Select(line => new OcrTextLine(
+                line.Text,
+                line.Score,
+                new OcrTextRegion(
+                    left + (line.Region.X / factor),
+                    top + (line.Region.Y / factor),
+                    Math.Max(1, line.Region.Width / factor),
+                    Math.Max(1, line.Region.Height / factor))))
+            .ToArray();
+    }
+
+    private static BgraFrame ScaleBgra(BgraFrame source, int factor)
+    {
+        var width = source.Width * factor;
+        var height = source.Height * factor;
+        var pixels = new byte[width * height * 4];
+        for (var y = 0; y < height; y++)
+        {
+            var sourceY = y / factor;
+            for (var x = 0; x < width; x++)
+            {
+                var sourceX = x / factor;
+                var sourceIndex = ((sourceY * source.Width) + sourceX) * 4;
+                var targetIndex = ((y * width) + x) * 4;
+                pixels[targetIndex] = source.Pixels[sourceIndex];
+                pixels[targetIndex + 1] = source.Pixels[sourceIndex + 1];
+                pixels[targetIndex + 2] = source.Pixels[sourceIndex + 2];
+                pixels[targetIndex + 3] = source.Pixels[sourceIndex + 3];
+            }
+        }
+
+        return new BgraFrame(width, height, pixels);
+    }
+
+    internal static int? ParseDiscountedPrice(string priceText)
+    {
+        if (string.IsNullOrWhiteSpace(priceText))
         {
             return null;
         }
 
-        if (priceText.Length == 6)
+        // OCR frequently injects separators or stray glyphs ("9 6", "35|25", "¥96").
+        // Keep only the digits before applying the discount-length heuristic.
+        var digits = new string(priceText.Where(char.IsDigit).ToArray());
+        if (digits.Length == 0)
         {
-            return int.TryParse(priceText[^3..], out var sixDigitPrice) ? sixDigitPrice : null;
+            return null;
         }
 
-        if (priceText.Length is 4 or 5)
+        if (digits.Length == 6)
         {
-            return int.TryParse(priceText[^2..], out var shortPrice) ? shortPrice : null;
+            return int.TryParse(digits[^3..], out var sixDigitPrice) ? sixDigitPrice : null;
         }
 
-        return int.TryParse(priceText, out var price) ? price : null;
+        if (digits.Length is 4 or 5)
+        {
+            return int.TryParse(digits[^2..], out var shortPrice) ? shortPrice : null;
+        }
+
+        return int.TryParse(digits, out var price) ? price : null;
+    }
+
+    /// <summary>
+    /// Reads the price of one shop slot. The price sits right of the credit icon on the
+    /// same row; a single-point probe returned null whenever the OCR box drifted a few
+    /// pixels, which is the main reason the shop reported "price unrecognised" and never
+    /// bought anything. This searches a narrow band and keeps the box closest to the
+    /// expected anchor, returning the raw text so a miss can be diagnosed from logs.
+    /// </summary>
+    private static int? FindShopPrice(
+        ChaosModePage page,
+        double iconX,
+        double iconY,
+        out string evidence)
+    {
+        var expectedX = iconX + 0.099;
+        var region = new RelativeRegion(
+            Math.Clamp(iconX + 0.020, 0, 1),
+            Math.Clamp(iconY - 0.028, 0, 1),
+            Math.Clamp(iconX + 0.160, 0, 1),
+            Math.Clamp(iconY + 0.028, 0, 1));
+
+        var raw = new List<string>();
+        var best = ParseBestPrice(page, FindOcrBoxes(page, region), expectedX, raw);
+
+        if (best is null)
+        {
+            // Same downsampling problem as the credit counter: prices are small gold digits
+            // that full-frame OCR reads as fragments ("35" -> "9"). Re-OCR the band at native
+            // resolution before reporting "unrecognised".
+            var zoomed = RecognizeSmallRegion(page, region, scale: 2);
+            best = ParseBestPrice(page, zoomed, expectedX, raw);
+        }
+
+        evidence = raw.Count == 0 ? "<空>" : string.Join("|", raw);
+        return best;
+    }
+
+    private static int? ParseBestPrice(
+        ChaosModePage page,
+        IReadOnlyList<OcrTextLine> lines,
+        double expectedX,
+        List<string> raw)
+    {
+        int? best = null;
+        var bestDistance = double.MaxValue;
+        foreach (var line in lines)
+        {
+            raw.Add(line.Text);
+            var price = ParseDiscountedPrice(line.Text);
+            if (price is null)
+            {
+                continue;
+            }
+
+            var centerX = (line.Region.X + (line.Region.Width / 2d)) / page.Frame.Width;
+            var distance = Math.Abs(centerX - expectedX);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = price;
+            }
+        }
+
+        return best;
     }
 
     // Python handle_view_original (utils.py:5231) 的函数名沿用了“查看原件”，
@@ -3581,8 +4815,24 @@ public sealed partial class ChaosModeTask : ITaskModule
         }
 
         page.State.ResetRecognitionMiss(FlashEffectCardsActionKey);
+        // 冥想闪光结果页：目标卡已经处理完，清掉标记，避免影响后续选择。
+        page.State.SnowMeditationTargetCard = string.Empty;
         var flashPriority = page.Context.Config.GetStringList("闪光优先级");
         var chosenCard = ChaosCardRecognition.ChooseByFlashPriority(cards, flashPriority);
+        if (chosenCard is null)
+        {
+            // Without this the log only says "未命中闪光优先级" and it is impossible to tell
+            // whether the wanted variant was absent or the OCR text was unreadable.
+            page.Context.LogDebug(
+                "闪光候选："
+                + string.Join(
+                    " | ",
+                    cards.Select(card =>
+                        $"{card.Name}[{card.Type}]"
+                        + (card.Description.Length > 0 ? $"：{TruncateForLog(card.Description, 40)}" : "：无描述")))
+                + $"  配置：{string.Join("、", flashPriority)}");
+        }
+
         if (chosenCard is not null)
         {
             page.Context.LogInfo($"闪光优先选择「{chosenCard.Name}」。", "activity");
@@ -3600,11 +4850,7 @@ public sealed partial class ChaosModeTask : ITaskModule
             page,
             "target",
             new RelativeRegion(0.090, 0.179, 0.927, 0.342));
-        UpdateMeditationStateFromFlash(
-            page,
-            cards,
-            hasChosenCard: chosenCard is not null,
-            hasTargetCard: targetBox is not null);
+
         if (targetBox is not null)
         {
             var targetX = Math.Clamp(targetBox.CenterX(page.Frame.Width) - 0.0975, 0, 1);
@@ -3621,10 +4867,32 @@ public sealed partial class ChaosModeTask : ITaskModule
 
         if (chosenCard is null)
         {
-            chosenCard = cards[Random.Shared.Next(cards.Count)];
+            // Keep the random pick for as long as this screen state lasts: re-rolling every
+            // frame made the target jump between cards whenever a click was deferred, which
+            // looked like "cancel and pick something else".
+            var stateKey = page.Observation.StateKey.Value;
+            if (stateKey.Length > 0
+                && string.Equals(
+                    page.State.FlashRandomChoiceStateKey,
+                    stateKey,
+                    StringComparison.Ordinal)
+                && page.State.FlashRandomChoiceName is { Length: > 0 } remembered)
+            {
+                chosenCard = cards.FirstOrDefault(card =>
+                    string.Equals(card.Name, remembered, StringComparison.Ordinal));
+            }
+
+            if (chosenCard is null)
+            {
+                chosenCard = cards[Random.Shared.Next(cards.Count)];
+                page.State.FlashRandomChoiceStateKey = stateKey;
+                page.State.FlashRandomChoiceName = chosenCard.Name;
+            }
+
             page.Context.LogInfo($"未命中闪光优先级，随机选择「{chosenCard.Name}」。", "activity");
         }
 
+        UpdateMeditationStateFromSelectedFlash(page, chosenCard, flashPriority);
         await ClickPointAsync(
                 page,
                 new RelativePoint(chosenCard.X, chosenCard.Y),

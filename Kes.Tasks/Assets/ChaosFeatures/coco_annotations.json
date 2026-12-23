@@ -287,6 +287,96 @@
             "file_name": "images/0.png",
             "width": 1920,
             "height": 1080
+        },
+        {
+            "id": 173,
+            "file_name": "images/activity-flash.png",
+            "width": 60,
+            "height": 75
+        },
+        {
+            "id": 174,
+            "file_name": "images/vault-event-icon-1.png",
+            "width": 0,
+            "height": 0
+        },
+        {
+            "id": 175,
+            "file_name": "images/vault-event-icon-2.png",
+            "width": 0,
+            "height": 0
+        },
+        {
+            "id": 176,
+            "file_name": "images/vault-event-icon-3.png",
+            "width": 0,
+            "height": 0
+        },
+        {
+            "id": 177,
+            "file_name": "images/remove-button-enabled.png",
+            "width": 0,
+            "height": 0
+        },
+        {
+            "id": 178,
+            "file_name": "images/remove-button-disabled.png",
+            "width": 0,
+            "height": 0
+        },
+        {
+            "id": 179,
+            "file_name": "images/activity-flash-2.png",
+            "width": 44,
+            "height": 62
+        },
+        {
+            "id": 180,
+            "file_name": "images/memory-process.png",
+            "width": 249,
+            "height": 76
+        },
+        {
+            "id": 181,
+            "file_name": "images/memory-fine-process.png",
+            "width": 256,
+            "height": 72
+        },
+        {
+            "id": 182,
+            "file_name": "images/confirm-button.png",
+            "width": 92,
+            "height": 57
+        },
+        {
+            "id": 183,
+            "file_name": "images/confirm-button-disabled.png",
+            "width": 108,
+            "height": 57
+        },
+        {
+            "id": 184,
+            "file_name": "images/copy-card-banner.png",
+            "width": 403,
+            "height": 73
+        },
+        {
+            "id": 185,
+            "file_name": "images/memory-fragment-icon-1.png",
+            "width": 74,
+            "height": 75
+        },
+        {
+            "id": 186,
+            "file_name": "images/memory-fragment-icon-2.png",
+            "width": 68,
+            "height": 68
+        },
+        {
+            "id": 187,
+            "file_name": "images/memory-fragment-icon-3.png",
+            "width": 74,
+            "height": 75
         }
     ],
     "annotations": [
@@ -1316,6 +1406,201 @@
             ],
             "area": 5427,
             "iscrowd": 0
+        },
+        {
+            "id": 80,
+            "image_id": 173,
+            "category_id": 80,
+            "bbox": [
+                0,
+                0,
+                60,
+                75
+            ],
+            "area": 4500,
+            "iscrowd": 0
+        },
+        {
+            "id": 81,
+            "image_id": 174,
+            "category_id": 81,
+            "bbox": [
+                0,
+                0,
+                100000,
+                100000
+            ],
+            "area": 0,
+            "iscrowd": 0
+        },
+        {
+            "id": 82,
+            "image_id": 175,
+            "category_id": 81,
+            "bbox": [
+                0,
+                0,
+                100000,
+                100000
+            ],
+            "area": 0,
+            "iscrowd": 0
+        },
+        {
+            "id": 83,
+            "image_id": 176,
+            "category_id": 81,
+            "bbox": [
+                0,
+                0,
+                100000,
+                100000
+            ],
+            "area": 0,
+            "iscrowd": 0
+        },
+        {
+            "id": 84,
+            "image_id": 177,
+            "category_id": 82,
+            "bbox": [
+                0,
+                0,
+                100000,
+                100000
+            ],
+            "area": 0,
+            "iscrowd": 0
+        },
+        {
+            "id": 85,
+            "image_id": 178,
+            "category_id": 83,
+            "bbox": [
+                0,
+                0,
+                100000,
+                100000
+            ],
+            "area": 0,
+            "iscrowd": 0
+        },
+        {
+            "id": 86,
+            "image_id": 179,
+            "category_id": 80,
+            "bbox": [
+                0,
+                0,
+                44,
+                62
+            ],
+            "area": 2728,
+            "iscrowd": 0
+        },
+        {
+            "id": 87,
+            "image_id": 180,
+            "category_id": 84,
+            "bbox": [
+                0,
+                0,
+                249,
+                76
+            ],
+            "area": 18924,
+            "iscrowd": 0
+        },
+        {
+            "id": 88,
+            "image_id": 181,
+            "category_id": 85,
+            "bbox": [
+                0,
+                0,
+                256,
+                72
+            ],
+            "area": 18432,
+            "iscrowd": 0
+        },
+        {
+            "id": 89,
+            "image_id": 182,
+            "category_id": 86,
+            "bbox": [
+                0,
+                0,
+                92,
+                57
+            ],
+            "area": 5244,
+            "iscrowd": 0
+        },
+        {
+            "id": 90,
+            "image_id": 183,
+            "category_id": 87,
+            "bbox": [
+                0,
+                0,
+                108,
+                57
+            ],
+            "area": 6156,
+            "iscrowd": 0
+        },
+        {
+            "id": 91,
+            "image_id": 184,
+            "category_id": 88,
+            "bbox": [
+                0,
+                0,
+                403,
+                73
+            ],
+            "area": 29419,
+            "iscrowd": 0
+        },
+        {
+            "id": 92,
+            "image_id": 185,
+            "category_id": 89,
+            "bbox": [
+                0,
+                0,
+                74,
+                75
+            ],
+            "area": 5550,
+            "iscrowd": 0
+        },
+        {
+            "id": 93,
+            "image_id": 186,
+            "category_id": 89,
+            "bbox": [
+                0,
+                0,
+                68,
+                68
+            ],
+            "area": 4624,
+            "iscrowd": 0
+        },
+        {
+            "id": 94,
+            "image_id": 187,
+            "category_id": 89,
+            "bbox": [
+                0,
+                0,
+                74,
+                75
+            ],
+            "area": 5550,
+            "iscrowd": 0
         }
     ],
     "categories": [
@@ -1713,6 +1998,67 @@
             "id": 79,
             "name": "meditate",
             "supercategory": ""
+        },
+        {
+            "id": 80,
+            "name": "activity_flash",
+            "supercategory": "",
+            "native_scale": true
+        },
+        {
+            "id": 81,
+            "name": "vault_event_icon",
+            "supercategory": "",
+            "native_scale": true
+        },
+        {
+            "id": 82,
+            "name": "remove_button_enabled",
+            "supercategory": "",
+            "native_scale": true
+        },
+        {
+            "id": 83,
+            "name": "remove_button_disabled",
+            "supercategory": "",
+            "native_scale": true
+        },
+        {
+            "id": 84,
+            "name": "memory_process",
+            "supercategory": "",
+            "native_scale": true
+        },
+        {
+            "id": 85,
+            "name": "memory_fine_process",
+            "supercategory": "",
+            "native_scale": true
+        },
+        {
+            "id": 86,
+            "name": "confirm_button",
+            "supercategory": "",
+            "native_scale": true
+        },
+        {
+            "id": 87,
+            "name": "confirm_button_disabled",
+            "supercategory": "",
+            "native_scale": true
+        },
+        {
+            "id": 88,
+            "name": "copy_card_banner",
+            "supercategory": "",
+            "native_scale": true
+        },
+        {
+            "id": 89,
+            "name": "memory_fragment_icon",
+            "supercategory": "",
+            "native_scale": true,
+            "white_glyph": true
         }
     ]
 }

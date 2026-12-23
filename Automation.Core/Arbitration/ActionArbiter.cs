@@ -35,15 +35,15 @@ public sealed class ActionArbiter
     public PageActionDecision TryBeginPageAction(
         string key,
         PageObservation observation,
-        int? retryAfterFrames = null,
-        int maxAttempts = 3,
+        int retryAfterFrames = 5,
+        int maxAttempts = 5,
         string? sourceRouteId = null,
-        int recoveryAfterFrames = 3)
+        int recoveryAfterFrames = 5)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ArgumentNullException.ThrowIfNull(observation);
 
-        if (retryAfterFrames is < 1)
+        if (retryAfterFrames < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(retryAfterFrames));
         }
@@ -65,20 +65,19 @@ public sealed class ActionArbiter
 
         if (_pageActions.TryGetValue(key, out var pageAction))
         {
-            if (retryAfterFrames is { } retryFrames && pageAction.CanRetryAfter(
+            if (pageAction.CanRetryAfter(
                     observation.FrameSequence,
-                    retryFrames,
+                    retryAfterFrames,
                     maxAttempts))
             {
                 _previousObservation = observation;
                 return PageActionDecision.Execute(
-                    $"当前页面动作保持不变，已等待 {retryFrames} 帧，允许第 {pageAction.AttemptCount + 1}/{maxAttempts} 次尝试。");
+                    $"当前页面动作保持不变，已等待 {retryAfterFrames} 帧，允许第 {pageAction.AttemptCount + 1}/{maxAttempts} 次尝试。");
             }
 
             if (pageAction.HasReachedAttemptLimit(maxAttempts))
             {
-                if (retryAfterFrames is not null
-                    && pageAction.CanRecoverAfter(
+                if (pageAction.CanRecoverAfter(
                         observation.FrameSequence,
                         recoveryAfterFrames))
                 {
@@ -93,9 +92,8 @@ public sealed class ActionArbiter
                     $"当前页面动作已达到 {pageAction.AttemptCount}/{maxAttempts} 次快速重试上限，等待自动恢复冷却。");
             }
 
-            return PageActionDecision.Suppress(retryAfterFrames is { } configuredRetryFrames
-                ? $"当前页面动作已经发送，等待页面阶段变化；重试至少需要 {configuredRetryFrames} 帧。"
-                : "当前页面动作已经发送；该语义路由未声明自动重试，等待页面阶段变化。");
+            return PageActionDecision.Suppress(
+                $"当前页面动作已经发送，等待页面阶段变化；重试至少需要 {retryAfterFrames} 帧。");
         }
 
         _pageActions[key] = new PageActionSession(
@@ -172,13 +170,18 @@ public sealed class ActionArbiter
         return new ActionDecision(ActionDecisionKind.ExecuteSkip, "允许执行跳过命令。", command);
     }
 
-    public ActionDecision ObservePage(PageObservation observation, string? currentActionKey = null)
+    public ActionDecision ObservePage(
+        PageObservation observation,
+        string? currentActionKey = null,
+        int confirmationSourceRecoveryAfterFrames = 5)
     {
         ArgumentNullException.ThrowIfNull(observation);
 
         if (_confirmation is not null)
         {
-            var confirmationDecision = _confirmation.ObservePage(observation);
+            var confirmationDecision = _confirmation.ObservePage(
+                observation,
+                confirmationSourceRecoveryAfterFrames);
             if (confirmationDecision.Kind is ActionDecisionKind.Completed or ActionDecisionKind.Failed)
             {
                 _pageActions.Clear();

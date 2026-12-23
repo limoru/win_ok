@@ -9,4 +9,6 @@ public sealed record FrameRoute<TFrame>(
     bool AllowFallbackWhenUnhandled = false,
     bool ExpectsCenterConfirmation = false,
     Func<TFrame, int>? ActionRetryAfterFrames = null,
-    bool IsPriorityOverlay = false);
+    bool IsPriorityOverlay = false,
+    int ActionMaxAttempts = 3,
+    Func<TFrame, int>? ActionMaxAttemptsResolver = null);

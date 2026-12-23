@@ -9,7 +9,7 @@ public sealed partial class ChaosModeTask
     private sealed class ChaosModeFrameClassification
     {
         private readonly ChaosModePage _page;
-        private readonly Dictionary<(string Name, RelativeRegion? Region, double? Threshold), IReadOnlyList<FeatureBox>> _features = [];
+        private readonly Dictionary<(string Name, RelativeRegion? Region, double? Threshold, FeatureScaleRange? Scales), IReadOnlyList<FeatureBox>> _features = [];
         private readonly Dictionary<(double X, double Y), OcrTextLine?> _boxesAtPoint = [];
         private readonly Dictionary<RelativeRegion, IReadOnlyList<OcrTextLine>> _boxesByRegion = [];
         private IReadOnlyList<EventOption>? _eventOptions;
@@ -37,9 +37,10 @@ public sealed partial class ChaosModeTask
         public IReadOnlyList<FeatureBox> FindFeatures(
             string featureName,
             RelativeRegion? region = null,
-            double? threshold = null)
+            double? threshold = null,
+            FeatureScaleRange? scales = null)
         {
-            var key = (featureName, region, threshold);
+            var key = (featureName, region, threshold, scales);
             if (_features.TryGetValue(key, out var cached))
             {
                 return cached;
@@ -59,8 +60,9 @@ public sealed partial class ChaosModeTask
                     region.Value.Top,
                     region.Value.Right,
                     region.Value.Bottom);
-            var result = matcher
-                .Find(_page.Frame, featureName, searchRegion, threshold)
+            var result = (scales is { } scaleRange
+                    ? matcher.Find(_page.Frame, featureName, searchRegion, threshold, scaleRange)
+                    : matcher.Find(_page.Frame, featureName, searchRegion, threshold))
                 .ToArray();
             _features[key] = result;
             return result;
@@ -196,11 +198,24 @@ public sealed partial class ChaosModeTask
 
             if (options.Count > 0)
             {
-                _page.Context.LogInfo($"事件任务页面: 识别到{options.Count}个事件选项。");
-                foreach (var option in options)
+                // One screenshot state is enumerated once per frame; without this the same
+                // option list is re-logged every frame the screen stays put.
+                var stateKey = _page.Observation is null
+                    ? string.Empty
+                    : _page.Observation.StateKey.Value;
+                if (_page.State.ShouldLogState("event-options", stateKey))
                 {
-                    _page.Context.LogInfo(
-                        $"事件选项: 描述=「{option.Description}」，特征={option.FeatureName}，置信度={option.Confidence:0.0000}。");
+                    _page.Context.LogInfo($"事件任务页面: 识别到{options.Count}个事件选项。");
+                    foreach (var option in options)
+                    {
+                        _page.Context.LogInfo(
+                            $"事件选项: 描述=「{option.Description}」，特征={option.FeatureName}，置信度={option.Confidence:0.0000}。");
+                    }
+                }
+                else
+                {
+                    _page.Context.LogDebug(
+                        $"事件页状态未变化（{options.Count} 个选项），跳过重复记录。");
                 }
             }
 

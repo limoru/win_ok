@@ -24,6 +24,13 @@ public sealed class FrameRouter<TFrame>
         {
             throw new ArgumentException($"Duplicate frame route id '{duplicateId.Key}'.", nameof(routes));
         }
+
+        if (_routes.Any(route => route.ActionMaxAttempts < 1))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(routes),
+                "Frame route action max attempts must be at least one.");
+        }
     }
 
     public IReadOnlyList<FrameRoute<TFrame>> Routes => _routes;

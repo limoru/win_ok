@@ -14,6 +14,36 @@ namespace Automation.Core.Tests;
 public sealed class ChaosModeTaskScreenshotFrameBusTests
 {
     [Fact]
+    public void ConfirmButtonTemplatesMatchTheRealFooterButtons()
+    {
+        // Real screenshots of the copy-member footer: enabled (orange) and disabled (grey).
+        // The task matches these templates at native scale, so this pins the score gap.
+        var catalog = FeatureTemplateCatalog.Load(ChaosFeatureAssets.GetDefaultPath());
+        var matcher = new TemplateFeatureMatcher(catalog);
+        var enabled = LoadBgraFrame(Path.Combine(
+            AppContext.BaseDirectory, "TestAssets", "Features", "copy-confirm-enabled.png"));
+        var disabled = LoadBgraFrame(Path.Combine(
+            AppContext.BaseDirectory, "TestAssets", "Features", "copy-confirm-disabled.png"));
+
+        var templates = catalog.GetTemplates("confirm_button");
+        Assert.True(
+            templates.Count == 1,
+            $"templates={templates.Count} path={ChaosFeatureAssets.GetDefaultPath()}");
+
+        var enabledHits = matcher.Find(enabled, "confirm_button", null, 0.3);
+        var disabledHits = matcher.Find(disabled, "confirm_button", null, 0.3);
+        var enabledBest = enabledHits.Count == 0 ? 0 : enabledHits.Max(hit => hit.Confidence);
+        var disabledBest = disabledHits.Count == 0 ? 0 : disabledHits.Max(hit => hit.Confidence);
+
+        Assert.True(
+            enabledBest >= 0.8,
+            $"confirm_button enabled best={enabledBest:0.0000} disabled best={disabledBest:0.0000}");
+        Assert.True(
+            enabledBest - disabledBest >= 0.1,
+            $"gap too small: enabled={enabledBest:0.0000} disabled={disabledBest:0.0000}");
+    }
+
+    [Fact]
     public async Task FlashEffectSelectionScreenshotChoosesRecognizedPriorityCard()
     {
         var screenshotPath = Path.Combine(

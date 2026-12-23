@@ -51,6 +51,7 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
     private readonly Func<ITargetProvider> _targetProviderFactory;
     private readonly IFrameSampleArchiveSink? _frameSamples;
     private readonly TaskConfigProfileStore _configProfileStore;
+    private readonly SessionSelectionStore? _selectionStore;
     private readonly ITaskModuleCatalog _taskModuleCatalog;
     private readonly TaskPlanResolver _taskPlanResolver;
     private readonly TimeSpan _taskPollInterval;
@@ -77,7 +78,8 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
         TaskConfigProfileStore configProfileStore,
         ITaskModuleCatalog? taskModuleCatalog = null,
         TimeSpan? taskPollInterval = null,
-        IFrameSampleArchiveSink? frameSamples = null)
+        IFrameSampleArchiveSink? frameSamples = null,
+        SessionSelectionStore? selectionStore = null)
     {
         SessionId = sessionId;
         Binding = binding;
@@ -87,6 +89,7 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
             ?? throw new ArgumentNullException(nameof(targetProviderFactory));
         _configProfileStore = configProfileStore
             ?? throw new ArgumentNullException(nameof(configProfileStore));
+        _selectionStore = selectionStore;
         _frameSamples = frameSamples;
         _taskModuleCatalog = taskModuleCatalog ?? TaskModuleCatalog.Instance;
         _taskPlanResolver = new TaskPlanResolver(_taskModuleCatalog);
@@ -96,8 +99,19 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
             .Select(descriptor => new TaskModuleItemViewModel(descriptor))
             .ToArray();
         TaskPlanOptions = BuildTaskPlanOptions(_taskModuleCatalog);
-        _selectedTaskPlanOption = TaskPlanOptions[0];
-        _selectedChaosModeProfile = _configProfileStore.Profiles.FirstOrDefault();
+        var savedSelection = _selectionStore?.Get(SessionId);
+        _selectedTaskPlanOption = savedSelection?.TaskPlanModuleId is { } taskPlanModuleId
+            ? TaskPlanOptions.FirstOrDefault(option => string.Equals(
+                  option.Plan.PrimaryModuleId,
+                  taskPlanModuleId,
+                  StringComparison.Ordinal))
+              ?? TaskPlanOptions[0]
+            : TaskPlanOptions[0];
+        _taskPlan = _selectedTaskPlanOption.Plan;
+        _selectedChaosModeProfile = savedSelection?.ChaosModeProfileId is { } profileId
+            ? _configProfileStore.Profiles.FirstOrDefault(profile => profile.Id == profileId)
+            : null;
+        _selectedChaosModeProfile ??= _configProfileStore.Profiles.FirstOrDefault();
         if (_selectedChaosModeProfile is not null)
         {
             ChaosModeSettings.LoadSnapshot(_selectedChaosModeProfile.Values);
@@ -113,7 +127,20 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
     }
 
     public string SessionId { get; }
-    public TargetBinding Binding { get; }
+    public TargetBinding Binding { get; private set; }
+
+    /// <summary>
+    /// Points an existing session at a freshly discovered target. Used when the game restarts:
+    /// the new process has a new provider instance id, but it is the same game, so the session
+    /// keeps its identity instead of a second one being created next to a dead one.
+    /// </summary>
+    public void Rebind(TargetBinding binding)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        Binding = binding;
+        OnPropertyChanged(nameof(Binding));
+        OnPropertyChanged(nameof(TargetTypeLabel));
+    }
     public IReadOnlyList<TaskModuleItemViewModel> TaskModules { get; }
     public UiProfile UiProfile { get; }
     public string AccountLabel { get; }
@@ -148,6 +175,7 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
                 UpdateMessage(value.Plan.PrimaryModuleId is null
                     ? "未选择主任务方案。"
                     : $"已选择任务方案：{value.DisplayName}");
+                PersistSelection();
             }
         }
     }
@@ -167,11 +195,18 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
                 return;
             }
 
-            if (SetProperty(ref _selectedChaosModeProfile, value) && value is not null)
+            if (!SetProperty(ref _selectedChaosModeProfile, value))
+            {
+                return;
+            }
+
+            if (value is not null)
             {
                 ChaosModeSettings.LoadSnapshot(value.Values);
                 UpdateMessage($"已加载配置方案：{value.Name}");
             }
+
+            PersistSelection();
         }
     }
 
@@ -395,11 +430,20 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
         MarkPaused("会话已暂停");
     }
 
-    public async Task StopAsync(CancellationToken cancellationToken = default)
+    public async Task StopAsync(
+        CancellationToken cancellationToken = default,
+        string? reason = null)
     {
         await _lifecycleGate.WaitAsync(cancellationToken);
         try
         {
+            // Record provenance: without it the log only says "已停止" and there is no way to
+            // tell an operator click from a task-requested stop or a window teardown.
+            WriteTaskLog(
+                SessionId,
+                string.IsNullOrWhiteSpace(reason) ? "停止会话：来源=界面" : $"停止会话：{reason}",
+                "activity");
+
             var target = _targetSession;
             var runCancellation = _taskRunCancellation;
             var runTask = _taskRun;
@@ -521,6 +565,13 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
                 var moduleId = coordinator.CurrentModuleId ?? "runtime";
                 State = SessionState.Faulted;
                 CurrentModule = moduleId;
+                // Keep type + stack: an allocation failure is only actionable with the frame
+                // that requested the buffer (message alone says nothing about the culprit).
+                WriteTaskLog(
+                    SessionId,
+                    $"任务执行失败：{exception.GetType().Name}: {exception.Message}"
+                    + $"{Environment.NewLine}{exception.StackTrace}",
+                    "error");
                 ReportActivity(new SessionActivity(
                     SessionActivityKind.Faulted,
                     moduleId,
@@ -605,7 +656,7 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
         UpdateMessage(reason);
         try
         {
-            await StopAsync();
+            await StopAsync(reason: $"任务请求（{reason}）");
         }
         catch (Exception exception)
         {
@@ -661,8 +712,31 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
         }
 
         _disposed = true;
-        await StopAsync();
+        await StopAsync(reason: "会话释放（窗口关闭或会话被移除）");
         _lifecycleGate.Dispose();
+    }
+
+    private void PersistSelection()
+    {
+        if (_selectionStore is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _selectionStore.Save(
+                SessionId,
+                _taskPlan.PrimaryModuleId,
+                _selectedChaosModeProfile?.Id);
+        }
+        catch (Exception exception)
+        {
+            WriteTaskLog(
+                SessionId,
+                $"保存任务方案选择失败：{exception.Message}",
+                "warning");
+        }
     }
 
     private IRuntimeFeatureTemplateStore? CreateRuntimeTemplateStore()

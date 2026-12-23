@@ -105,7 +105,7 @@ public sealed class EventBusAndArbitrationTests
     }
 
     [Fact]
-    public void PageActionWithoutRetryPolicyUsesExplicitNoRetryReason()
+    public void PageActionUsesFiniteDefaultRetryPolicy()
     {
         var arbiter = new ActionArbiter();
         var first = Observation(70, "route-selection");
@@ -119,8 +119,15 @@ public sealed class EventBusAndArbitrationTests
 
         Assert.Equal(PageActionDecisionKind.Execute, firstDecision.Kind);
         Assert.Equal(PageActionDecisionKind.SuppressDuplicate, repeatedDecision.Kind);
-        Assert.Contains("未声明自动重试", repeatedDecision.Reason, StringComparison.Ordinal);
+        Assert.Contains("重试至少需要 5 帧", repeatedDecision.Reason, StringComparison.Ordinal);
         Assert.DoesNotContain("2147483647", repeatedDecision.Reason, StringComparison.Ordinal);
+
+        var retry = Observation(75, "route-selection");
+        arbiter.ObservePage(retry, "route-selection");
+        var retryDecision = arbiter.TryBeginPageAction("route-selection", retry);
+
+        Assert.Equal(PageActionDecisionKind.Execute, retryDecision.Kind);
+        Assert.Contains("允许第 2/5 次尝试", retryDecision.Reason, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -447,7 +454,7 @@ public sealed class EventBusAndArbitrationTests
         Assert.Equal(ActionDecisionKind.Completed, distinctPage2.Kind);
     }
     [Fact]
-    public void ConfirmedDialogWithOcrJitterDoesNotIssueRepeatedConfirm()
+    public void ConfirmedDialogIsDeduplicatedWithinRecoveryWindowThenReleased()
     {
         var arbiter = new ActionArbiter();
         var source = Observation(
@@ -470,7 +477,7 @@ public sealed class EventBusAndArbitrationTests
         var confirm = arbiter.ObserveConfirmation(dialog);
         arbiter.MarkCommandSent(Assert.IsType<InputCommand>(confirm.Command));
 
-        for (var frameSequence = 42L; frameSequence <= 50; frameSequence++)
+        for (var frameSequence = 42L; frameSequence <= 45; frameSequence++)
         {
             var jitteredDialog = Observation(
                 frameSequence,
@@ -485,8 +492,51 @@ public sealed class EventBusAndArbitrationTests
             Assert.NotEqual(ActionDecisionKind.Completed, observation.Kind);
             Assert.NotEqual(ActionDecisionKind.ExecuteConfirm, repeatedConfirm.Kind);
         }
+
+        var recoveryFrame = Observation(
+            46,
+            "confirmation-dialog-recovery",
+            hasCenterConfirmation: true,
+            dialogPoint,
+            routeIds: ["shared-confirmation", "confirm", "rest"]);
+        var released = arbiter.ObservePage(recoveryFrame);
+        Assert.Equal(ActionDecisionKind.Failed, released.Kind);
+
+        var retriedConfirm = arbiter.ObserveConfirmation(recoveryFrame);
+        Assert.Equal(ActionDecisionKind.ExecuteConfirm, retriedConfirm.Kind);
+        Assert.Contains("释放会话", released.Reason, StringComparison.Ordinal);
     }
 
+
+    [Fact]
+    public void ConfirmationReleasesSourceRouteAfterConfiguredRecoveryFrames()
+    {
+        var arbiter = new ActionArbiter();
+        var source = Observation(80, "rest", routeIds: ["rest"]);
+        arbiter.ObservePage(source, "rest");
+        var dialog = Observation(
+            81,
+            "confirmation-dialog",
+            hasCenterConfirmation: true,
+            confirmationPoint: new RelativePoint(0.66, 0.63),
+            routeIds: ["shared-confirmation"]);
+        var dialogObservation = arbiter.ObservePage(dialog, "shared-confirmation");
+        var confirm = arbiter.ObserveConfirmation(dialog);
+        arbiter.MarkCommandSent(Assert.IsType<InputCommand>(confirm.Command));
+
+        var early = arbiter.ObservePage(
+            Observation(82, "rest", routeIds: ["rest"]),
+            "rest",
+            confirmationSourceRecoveryAfterFrames: 3);
+        var recovered = arbiter.ObservePage(
+            Observation(84, "rest", routeIds: ["rest"]),
+            "rest",
+            confirmationSourceRecoveryAfterFrames: 3);
+
+        Assert.Equal(ActionDecisionKind.None, dialogObservation.Kind);
+        Assert.Equal(ActionDecisionKind.SuppressDuplicate, early.Kind);
+        Assert.Equal(ActionDecisionKind.Completed, recovered.Kind);
+    }
 
     [Fact]
     public void ConfirmationKeepsSourceBlockedWhileSemanticRouteRemains()

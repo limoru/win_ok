@@ -133,12 +133,16 @@ public sealed class ChaosModeSettingsWindowViewModel : ObservableObject
                 : $"已添加 {added} 个头像。";
     }
 
-    private void SaveProfile()
+    /// <summary>
+    /// Saves the current values. Returns false when nothing was written (no profile name or an
+    /// error), so the caller can keep the window open instead of losing the edits.
+    /// </summary>
+    private bool TrySaveProfile()
     {
         if (string.IsNullOrWhiteSpace(ProfileName))
         {
             SaveStatusText = "请输入配置方案名称。";
-            return;
+            return false;
         }
 
         try
@@ -153,12 +157,21 @@ public sealed class ChaosModeSettingsWindowViewModel : ObservableObject
             RefreshAvatarPreviews();
             SaveStatusText = $"已保存：{profile.Name}";
             _onProfileSaved?.Invoke(profile);
+            return true;
         }
         catch (Exception exception)
         {
             SaveStatusText = $"保存失败：{exception.Message}";
+            return false;
         }
     }
+
+    private void SaveProfile()
+        => TrySaveProfile();
+
+    /// <summary>保存并关闭：窗口底部的按钮用它，失败时窗口保持打开。</summary>
+    public bool SaveAndClose()
+        => TrySaveProfile();
 
     private void DeleteProfile()
     {

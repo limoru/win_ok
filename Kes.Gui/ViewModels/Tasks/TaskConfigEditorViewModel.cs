@@ -133,8 +133,6 @@ public sealed class TaskConfigGroupViewModel : ObservableObject
 
 public sealed class ChaosModeSettingsViewModel : TaskConfigEditorViewModel
 {
-    private readonly IReadOnlyDictionary<string, TaskConfigGroupViewModel> _contextGroupsBySeasonValue;
-
     public ChaosModeSettingsViewModel()
         : base(ChaosModeConfigSchema.Instance)
     {
@@ -146,17 +144,6 @@ public sealed class ChaosModeSettingsViewModel : TaskConfigEditorViewModel
                             && group.DisplayName != ChaosModeConfigSchema.BrokenLightAndClawGroupName
                             && group.DisplayName != ChaosModeConfigSchema.SnowboundPromiseGroupName)
             .ToArray();
-        _contextGroupsBySeasonValue = new Dictionary<string, TaskConfigGroupViewModel>(StringComparer.Ordinal)
-        {
-            [ChaosModeConfigSchema.NoSeasonContent] = Groups.Single(
-                group => group.DisplayName == ChaosModeConfigSchema.EquipmentGroupName),
-            [ChaosModeConfigSchema.SongInGalaxySeason] = Groups.Single(
-                group => group.DisplayName == ChaosModeConfigSchema.EngravingGroupName),
-            [ChaosModeConfigSchema.BrokenLightAndClawSeason] = Groups.Single(
-                group => group.DisplayName == ChaosModeConfigSchema.BrokenLightAndClawGroupName),
-            [ChaosModeConfigSchema.SnowboundPromiseSeason] = Groups.Single(
-                group => group.DisplayName == ChaosModeConfigSchema.SnowboundPromiseGroupName)
-        };
 
         SeasonSelector.PropertyChanged += (_, args) =>
         {
@@ -190,9 +177,10 @@ public sealed class ChaosModeSettingsViewModel : TaskConfigEditorViewModel
             StringComparison.Ordinal);
 
     public IReadOnlyList<TaskConfigGroupViewModel> VisibleContextGroups
-        => _contextGroupsBySeasonValue.TryGetValue(SeasonSelector.Value, out var group)
-            ? [group]
-            : [];
+        => ChaosModeConfigSchema
+            .SeasonContextGroupNames(SeasonSelector.Value)
+            .Select(name => Groups.Single(group => group.DisplayName == name))
+            .ToArray();
 
     private T FindOption<T>(string key)
         where T : TaskConfigOptionViewModel

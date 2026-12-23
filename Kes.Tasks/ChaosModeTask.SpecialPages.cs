@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using Automation.Core.Frames;
 using Automation.Core.Targeting;
+using Automation.Core.Vision;
 
 namespace Kes.Tasks;
 
@@ -43,20 +44,33 @@ public sealed partial class ChaosModeTask
             : null;
     }
 
+    private static readonly RelativeRegion BattleHandCountRegion = new(0.430, 0.900, 0.600, 0.995);
+    private static readonly RelativeRegion BattleActionRegion = new(0.394, 0.779, 0.600, 0.858);
+
+    /// <summary>
+    /// A battle page is identified by its action bar, not only by the hand counter.
+    /// The counter uses a decorative font — OCR reads "05/10" as "a0o" — so a
+    /// hand-count-only predicate left real battles unmatched and the run stalled on
+    /// route=none. "发起攻击" is recognised reliably (score 1.00 in captured frames).
+    /// </summary>
     private static bool IsBattleAutoCheckPage(ChaosModePage page)
-    {
-        var handCount = FindBoxAtPoint(page, 0.512, 0.969);
-        return handCount is not null
-               && Regex.IsMatch(handCount.Text, @"\d+/10", RegexOptions.CultureInvariant);
-    }
+        => FindBattleHandCount(page) is not null
+           || FindFeatureOne(page, "start_attack_event", BattleActionRegion) is not null
+           || FindOcrBoxes(page, BattleActionRegion).Any(line =>
+               line.Text.Contains("发起攻击", StringComparison.Ordinal));
+
+    private static OcrTextLine? FindBattleHandCount(ChaosModePage page)
+        => FindOcrBoxes(page, BattleHandCountRegion)
+            .FirstOrDefault(line => Regex.IsMatch(
+                line.Text,
+                @"\d+\s*/\s*10",
+                RegexOptions.CultureInvariant));
 
     private static async ValueTask<bool> HandleBattleAutoCheckAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
     {
-        var handCount = FindBoxAtPoint(page, 0.512, 0.969);
-        if (handCount is null
-            || !Regex.IsMatch(handCount.Text, @"\d+/10", RegexOptions.CultureInvariant))
+        if (!IsBattleAutoCheckPage(page))
         {
             return false;
         }
@@ -64,8 +78,12 @@ public sealed partial class ChaosModeTask
         var attack = FindFeatureOne(
             page,
             "start_attack_event",
-            new RelativeRegion(0.394, 0.779, 0.600, 0.858));
-        if (attack is not null)
+            BattleActionRegion);
+        var attackLabel = attack is null
+            ? FindOcrBoxes(page, BattleActionRegion)
+                .FirstOrDefault(line => line.Text.Contains("发起攻击", StringComparison.Ordinal))
+            : null;
+        if (attack is not null || attackLabel is not null)
         {
             var requestedAt = ResolveOperationTimestamp(page);
             if (!page.State.BattleEvent.TryBeginStartAttack(requestedAt))
@@ -75,14 +93,21 @@ public sealed partial class ChaosModeTask
                 return true;
             }
 
+            var point = attack is not null
+                ? new RelativePoint(
+                    attack.CenterX(page.Frame.Width),
+                    attack.CenterY(page.Frame.Height))
+                : new RelativePoint(
+                    (attackLabel!.Region.X + (attackLabel.Region.Width / 2d)) / page.Frame.Width,
+                    (attackLabel.Region.Y + (attackLabel.Region.Height / 2d)) / page.Frame.Height);
             page.Context.LogInfo(
-                $"战斗页面检测到start_attack_event特征，相似度={attack.Confidence:0.0000}，点击发起攻击。",
+                attack is not null
+                    ? $"战斗页面检测到start_attack_event特征，相似度={attack.Confidence:0.0000}，点击发起攻击。"
+                    : "战斗页面按“发起攻击”文字点击，未命中模板特征。",
                 "activity");
             await ClickPointAsync(
                     page,
-                    new RelativePoint(
-                        attack.CenterX(page.Frame.Width),
-                        attack.CenterY(page.Frame.Height)),
+                    point,
                     "点击发起攻击",
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -125,6 +150,11 @@ public sealed partial class ChaosModeTask
         ChaosModePage page,
         CancellationToken cancellationToken)
     {
+
+        if (await TryConfirmSelectionAsync(page, "确认已选中的奖励", cancellationToken).ConfigureAwait(false))
+        {
+            return true;
+        }
         var titleText = RegionText(
             page,
             new RelativeRegion(0.313, 0.010, 0.670, 0.193));

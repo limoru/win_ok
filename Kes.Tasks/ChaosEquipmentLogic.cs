@@ -128,6 +128,114 @@ public static class ChaosEquipmentLogic
         return qualityDecision;
     }
 
+    /// <summary>
+    /// 从槽位图标的主色猜品质：金=传说、紫=史诗、蓝=精良、灰=普通。取图标中心 8x8 的平均色，
+    /// 颜色不明显时返回空串（未知），交给调用方保守处理。
+    /// </summary>
+    public static string GuessQualityFromSlot(BgraFrame frame, double relativeX, double relativeY)
+    {
+        if (frame.Width <= 0 || frame.Height <= 0)
+        {
+            return string.Empty;
+        }
+
+        var centerX = (int)Math.Round(relativeX * frame.Width);
+        var centerY = (int)Math.Round(relativeY * frame.Height);
+        long blue = 0;
+        long green = 0;
+        long red = 0;
+        var count = 0;
+        for (var dy = -4; dy <= 4; dy++)
+        {
+            for (var dx = -4; dx <= 4; dx++)
+            {
+                var x = centerX + dx;
+                var y = centerY + dy;
+                if (x < 0 || y < 0 || x >= frame.Width || y >= frame.Height)
+                {
+                    continue;
+                }
+
+                var offset = (y * frame.Stride) + (x * 4);
+                blue += frame.Pixels[offset];
+                green += frame.Pixels[offset + 1];
+                red += frame.Pixels[offset + 2];
+                count++;
+            }
+        }
+
+        if (count == 0)
+        {
+            return string.Empty;
+        }
+
+        var r = red / count;
+        var g = green / count;
+        var b = blue / count;
+        var max = Math.Max(r, Math.Max(g, b));
+        var min = Math.Min(r, Math.Min(g, b));
+        if (max - min < 25)
+        {
+            // 接近灰：可能是普通装备，也可能是空槽背景，交给调用方判断
+            return max is > 110 and < 230 ? "普通" : string.Empty;
+        }
+
+        if (r >= 170 && g >= 110 && g <= 200 && b <= 120 && r > b + 60)
+        {
+            return "传说";
+        }
+
+        if (r > g + 25 && b > g + 25)
+        {
+            return "史诗";
+        }
+
+        return b > r + 30 && b > g + 10 ? "精良" : string.Empty;
+    }
+
+    /// <summary>
+    /// 槽位里是否已经穿了装备：空槽是暗色的占位环，穿了装备会有明显的颜色（图标）。
+    /// 只在颜色足够饱和/明亮时判定为"占用"，避免把空槽误判成占用。
+    /// </summary>
+    public static bool IsSlotOccupied(BgraFrame frame, double relativeX, double relativeY)
+    {
+        if (frame.Width <= 0 || frame.Height <= 0)
+        {
+            return false;
+        }
+
+        var centerX = (int)Math.Round(relativeX * frame.Width);
+        var centerY = (int)Math.Round(relativeY * frame.Height);
+        var colorful = 0;
+        var sampled = 0;
+        for (var dy = -10; dy <= 10; dy += 2)
+        {
+            for (var dx = -10; dx <= 10; dx += 2)
+            {
+                var x = centerX + dx;
+                var y = centerY + dy;
+                if (x < 0 || y < 0 || x >= frame.Width || y >= frame.Height)
+                {
+                    continue;
+                }
+
+                var offset = (y * frame.Stride) + (x * 4);
+                var blue = frame.Pixels[offset];
+                var green = frame.Pixels[offset + 1];
+                var red = frame.Pixels[offset + 2];
+                var max = Math.Max(red, Math.Max(green, blue));
+                var min = Math.Min(red, Math.Min(green, blue));
+                sampled++;
+                if (max - min >= 45 && max >= 90)
+                {
+                    colorful++;
+                }
+            }
+        }
+
+        return sampled > 0 && colorful >= Math.Max(3, sampled / 8);
+    }
+
     public static string QualityAt(BgraFrame frame, double relativeX, double relativeY, bool allowEmpty = false)
     {
         ArgumentNullException.ThrowIfNull(frame);

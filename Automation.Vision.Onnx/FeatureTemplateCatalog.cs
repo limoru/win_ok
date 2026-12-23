@@ -10,7 +10,8 @@ public sealed record FeatureTemplate(
     string FeatureName,
     BgraFrame Image,
     int SourceImageWidth = 0,
-    int SourceImageHeight = 0);
+    int SourceImageHeight = 0,
+    bool WhiteGlyph = false);
 
 /// <summary>
 /// 从 Python 版使用的 coco_annotations.json 和 images 目录构建模板集合。
@@ -94,8 +95,9 @@ public sealed class FeatureTemplateCatalog
                 categoryTemplates.Add(new FeatureTemplate(
                     category.Name,
                     CropAnnotation(source, annotation.Bbox, category.Name),
-                    source.Width,
-                    source.Height));
+                    category.NativeScale ? 0 : source.Width,
+                    category.NativeScale ? 0 : source.Height,
+                    category.WhiteGlyph));
             }
 
             templates[category.Name] = categoryTemplates;
@@ -194,5 +196,14 @@ public sealed class FeatureTemplateCatalog
     {
         public int Id { get; init; }
         public string Name { get; init; } = string.Empty;
+        [JsonPropertyName("native_scale")]
+        public bool NativeScale { get; init; }
+
+        /// <summary>
+        /// Match only the white glyph of the template; the background it is drawn on is
+        /// ignored (event icons share one white symbol over varying art).
+        /// </summary>
+        [JsonPropertyName("white_glyph")]
+        public bool WhiteGlyph { get; init; }
     }
 }

@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:iconPacks="clr-namespace:MahApps.Metro.IconPacks;assembly=MahApps.Metro.IconPacks.Lucide"
         xmlns:views="clr-namespace:Kes.Gui.Views"
-        Title="自动卡厄思模式设置"
+        Title="战员设置"
         Width="980"
         Height="840"
         MinWidth="860"
@@ -20,7 +20,7 @@
         </Grid.RowDefinitions>
 
         <StackPanel>
-            <TextBlock Text="自动卡厄思模式"
+            <TextBlock Text="战员设置"
                        Style="{StaticResource PageTitleText}" />
             <TextBlock Text="保存独立配置方案后，可在外面的会话任务方案中分配给不同窗口。"
                        Style="{StaticResource SecondaryText}"
@@ -175,10 +175,11 @@
         <StackPanel Grid.Row="4"
                     Orientation="Horizontal"
                     HorizontalAlignment="Right">
-            <Button Content="关闭"
+            <Button Content="保存并关闭"
                     Style="{StaticResource PrimaryButton}"
                     Margin="0"
-                    Click="CloseButton_Click" />
+                    Click="CloseButton_Click"
+                    ToolTip="保存当前设置并关闭窗口；标题栏的 X 关闭时不保存" />
         </StackPanel>
     </Grid>
 </Window>

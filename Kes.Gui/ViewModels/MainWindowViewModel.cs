@@ -1,5 +1,5 @@
-using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Text.Json;
@@ -9,6 +9,7 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using Automation.Core.Configuration;
 using Automation.Core.DeveloperTools;
+using Automation.Core.Diagnostics;
 using Automation.Core.Frames;
 using Automation.Core.Runtime;
 using Automation.Core.Sessions;
@@ -48,8 +49,20 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
     private static readonly TimeSpan MonitorInterval = TimeSpan.FromSeconds(2);
     private static readonly string RuntimeLogDirectory = Path.Combine(AppContext.BaseDirectory, "logs");
     private static readonly string RuntimeLogPath = Path.Combine(RuntimeLogDirectory, "runtime.log");
-    private static readonly object RuntimeLogGate = new();
-    private static readonly System.Text.UTF8Encoding RuntimeLogEncoding = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly string TechnicalLogPath = Path.Combine(RuntimeLogDirectory, "technical.log");
+    private static readonly string PerformanceLogPath = Path.Combine(RuntimeLogDirectory, "performance.log");
+    private static readonly string BranchPredictionLogPath = Path.Combine(RuntimeLogDirectory, "branch-prediction.jsonl");
+
+    /// <summary>
+    /// Dedicated file for the diagnostics that drive tuning work (frame timing, screen-change
+    /// measurement, click freshness). Kept apart from technical.log so it stays small enough
+    /// to diff run over run without digging through business noise.
+    /// </summary>
+    private static readonly string AnalysisLogPath = Path.Combine(RuntimeLogDirectory, "analysis.log");
+
+    /// <summary>Per-frame OCR/wait waste statistics, one JSON object per line.</summary>
+    private static readonly string FrameWasteLogPath = Path.Combine(RuntimeLogDirectory, "frame-waste.jsonl");
+    private readonly BufferedLogFileWriter _logWriter = new(RuntimeLogDirectory);
 
     private readonly WindowsTargetProvider _windowsProvider = new();
     private readonly RelayCommand _addSelectedTargetCommand;
@@ -122,7 +135,10 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
                 "已暂停"),
             CanRunSessionCommand);
         StopSessionCommand = new AsyncRelayCommand(
-            parameter => RunSessionCommandAsync(parameter, session => session.StopAsync(), "已停止"),
+            parameter => RunSessionCommandAsync(
+                parameter,
+                session => session.StopAsync(reason: "界面命令：停止按钮"),
+                "已停止"),
             CanRunSessionCommand);
         ExportDiagnosticsCommand = new RelayCommand(ExportDiagnostics);
         OpenDiagnosticsFolderCommand = new RelayCommand(OpenDiagnosticsFolder);
@@ -137,6 +153,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         FrameSamples.SampleArchived += OnFrameSampleArchived;
         FrameSamples.SampleArchiveFailed += OnFrameSampleArchiveFailed;
         ConfigProfileStore.Load();
+        SessionSelections.Load();
         try
         {
             if (ConfigProfileStore.Profiles.Count == 0)
@@ -177,6 +194,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
     public IReadOnlyList<TaskModuleItemViewModel> TaskCatalogItems { get; }
     public ChaosModeSettingsViewModel ChaosModeSettings { get; } = new();
     public TaskConfigProfileStore ConfigProfileStore { get; } = new(TaskConfigProfileStore.GetDefaultFilePath());
+    public SessionSelectionStore SessionSelections { get; } = new(SessionSelectionStore.GetDefaultFilePath());
 
     public RelayCommand NavigateCommand { get; }
     public RelayCommand SelectTargetProfileCommand { get; }
@@ -581,6 +599,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
             }
         }
 
+        await _logWriter.DisposeAsync();
         _monitorCancellation.Dispose();
         _targetRefreshGate.Dispose();
     }
@@ -790,6 +809,63 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
 
         return new WindowsTargetProvider(options);
     }
+    /// <summary>
+    /// Reuses an existing session for a target that reappeared after a restart. The provider
+    /// instance id embeds the pid (`path|class|pid`), so a restart looks like a brand new
+    /// target; the prefix before the pid is stable and identifies the same game.
+    /// </summary>
+    private bool TryRebindRestartedSession(
+        TargetCandidateViewModel target,
+        out SessionViewModel session)
+    {
+        session = null!;
+        var stem = InstanceStem(target.Binding.ProviderInstanceId);
+        if (stem.Length == 0)
+        {
+            return false;
+        }
+
+        var candidate = Sessions.FirstOrDefault(item =>
+        {
+            if (string.Equals(
+                    item.Binding.ProviderInstanceId,
+                    target.Binding.ProviderInstanceId,
+                    StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (!string.Equals(
+                    InstanceStem(item.Binding.ProviderInstanceId),
+                    stem,
+                    StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            // Only take over a session whose own process has really gone away.
+            return !DiscoveredTargets.Any(discovered => string.Equals(
+                discovered.Binding.ProviderInstanceId,
+                item.Binding.ProviderInstanceId,
+                StringComparison.Ordinal));
+        });
+
+        if (candidate is null)
+        {
+            return false;
+        }
+
+        candidate.Rebind(target.Binding);
+        session = candidate;
+        return true;
+    }
+
+    private static string InstanceStem(string providerInstanceId)
+    {
+        var separator = providerInstanceId.LastIndexOf('|');
+        return separator > 0 ? providerInstanceId[..separator] : providerInstanceId;
+    }
+
     private void AddDiscoveredTargets()
     {
         var added = 0;
@@ -797,6 +873,19 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         {
             if (Sessions.Any(item => item.Binding.ProviderInstanceId == target.Binding.ProviderInstanceId))
             {
+                continue;
+            }
+
+            // The game restarts into a new process, which changes the provider instance id
+            // (it includes the pid), so a naive lookup created a second session (WIN-01 +
+            // WIN-02) for what is logically the same game. Rebind the old session instead —
+            // the session id stays stable and no zombie session is left pointing at a dead
+            // window.
+            if (TryRebindRestartedSession(target, out var rebound))
+            {
+                AppendLog(
+                    "session",
+                    $"目标已重启，会话 {rebound.SessionId} 重新绑定到 {target.DisplayName}。");
                 continue;
             }
 
@@ -869,7 +958,8 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
             accountLabel,
             CreateSessionProvider,
             ConfigProfileStore,
-            frameSamples: FrameSamples);
+            frameSamples: FrameSamples,
+            selectionStore: SessionSelections);
 
         session.ActivityReported += OnSessionActivityReported;
         session.LogReported += OnSessionLogReported;
@@ -1348,8 +1438,15 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
 
     private void AppendLog(string source, string message, string? tag = null)
     {
-        WriteRuntimeLog(message);
-        var entry = new ActivityLogEntry(DateTimeOffset.Now, source, message, tag);
+        var occurredAt = DateTimeOffset.Now;
+        WriteDetailedLogFiles(occurredAt, source, message, tag);
+        if (!TaskLogPolicy.ShouldShowInMainWindow(tag))
+        {
+            return;
+        }
+
+        WriteRuntimeLog(occurredAt, message);
+        var entry = new ActivityLogEntry(occurredAt, source, message, tag);
 
         if (_dispatcher.CheckAccess())
         {
@@ -1376,21 +1473,57 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    private static void WriteRuntimeLog(string message)
+    private void WriteDetailedLogFiles(
+        DateTimeOffset occurredAt,
+        string source,
+        string message,
+        string? tag)
     {
-        try
+        var normalizedMessage = NormalizeLogText(message);
+        var isAnalysis = string.Equals(tag, "analysis", StringComparison.Ordinal);
+
+        // Analysis lines live only in their own file: keeping them out of technical.log is the
+        // point of the split, otherwise the noise just moves to a second copy.
+        if (!isAnalysis)
         {
-            Directory.CreateDirectory(RuntimeLogDirectory);
-            var normalizedMessage = message.Replace('\r', ' ').Replace('\n', ' ');
-            var line = $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff}\t{normalizedMessage}{Environment.NewLine}";
-            lock (RuntimeLogGate)
-            {
-                File.AppendAllText(RuntimeLogPath, line, RuntimeLogEncoding);
-            }
+            _logWriter.TryEnqueue(
+                Path.GetFileName(TechnicalLogPath),
+                $"{occurredAt:yyyy-MM-dd HH:mm:ss.fff}\t{source}\t[{tag ?? "info"}]\t{normalizedMessage}");
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
+
+        if (string.Equals(tag, "performance", StringComparison.Ordinal))
         {
-            Debug.WriteLine($"Failed to write runtime log: {exception.Message}");
+            _logWriter.TryEnqueue(
+                Path.GetFileName(PerformanceLogPath),
+                $"{occurredAt:yyyy-MM-dd HH:mm:ss.fff}\t{normalizedMessage}");
+        }
+
+        if (tag is "branch" or "branch-summary")
+        {
+            _logWriter.TryEnqueue(Path.GetFileName(BranchPredictionLogPath), normalizedMessage);
+        }
+
+        if (isAnalysis)
+        {
+            _logWriter.TryEnqueue(
+                Path.GetFileName(AnalysisLogPath),
+                $"{occurredAt:yyyy-MM-dd HH:mm:ss.fff}\t{normalizedMessage}");
+        }
+
+        if (string.Equals(tag, "waste", StringComparison.Ordinal))
+        {
+            _logWriter.TryEnqueue(Path.GetFileName(FrameWasteLogPath), normalizedMessage);
         }
     }
+
+    private void WriteRuntimeLog(DateTimeOffset occurredAt, string message)
+    {
+        var normalizedMessage = NormalizeLogText(message);
+        _logWriter.TryEnqueue(
+            Path.GetFileName(RuntimeLogPath),
+            $"{occurredAt:yyyy-MM-dd HH:mm:ss.fff}\t{normalizedMessage}");
+    }
+
+    private static string NormalizeLogText(string message)
+        => message.Replace((char)13, ' ').Replace((char)10, ' ');
 }

@@ -40,6 +40,45 @@ For applications that must run on unpatched Windows 10 machines, add this to the
 
 That workaround disables CET for the application executable. It does not fix the .NET 10 SDK compiler itself, because the SDK's own compiler apphost is also marked as CET-compatible.
 
+## State Coverage and Isolation
+
+The following state machines are current runtime safety boundaries:
+
+- `ChaosRunState`
+- `BattleEventFlow`
+- `TargetMemberArchiveFlow`
+- `PageActionSession`
+- `ConfirmationSession`
+- `FrameBranchTransitionTracker`
+
+They must each reach `100%` line, branch, and method coverage. This is a scoped requirement for the six state machines above, not a claim that the entire solution has 100% coverage.
+
+Required development rules:
+
+1. Write the failing state-transition test before changing the implementation.
+2. Cover normal, boundary, timeout, recovery, terminal, invalid-input, and reset paths for every state machine.
+3. Validate every local `Reset*` method with a full-property snapshot. Only fields owned by that state method may change.
+4. Never combine a fix for one state with an unrelated state cleanup. Register adjacent defects separately.
+5. Before changing a shared reset, route, action arbiter, confirmation session, or frame tracker, list every state owner and direct caller.
+6. After changing any shared state behavior, run all state-isolation tests, then the complete test suite and solution build.
+7. When adding a state field or state machine, add it to the coverage scope and add transition tests before merging.
+8. Do not keep mathematically unreachable branches just to satisfy a coverage number. Remove them only after tests and source analysis prove the behavior is unchanged.
+9. A route fix must include positive and negative tests proving that adjacent consumers and disabled-button paths are unchanged.
+
+Focused coverage verification:
+
+```powershell
+dotnet test Automation.Core.Tests\Automation.Core.Tests.csproj -c Debug --no-restore `
+  --filter "FullyQualifiedName~ChaosStateIsolationTests|FullyQualifiedName~PageActionSessionTests|FullyQualifiedName~ConfirmationSessionTests|FullyQualifiedName~FrameBranchTransitionTrackerTests" `
+  /p:CollectCoverage=true `
+  "/p:Include=[Kes.Tasks]Kes.Tasks.ChaosRunState%2c[Kes.Tasks]Kes.Tasks.BattleEventFlow%2c[Kes.Tasks]Kes.Tasks.TargetMemberArchiveFlow%2c[Automation.Core]Automation.Core.Arbitration.PageActionSession%2c[Automation.Core]Automation.Core.Arbitration.ConfirmationSession%2c[Automation.Core]Automation.Core.Dispatching.FrameBranchTransitionTracker" `
+  /p:CoverletOutputFormat=cobertura `
+  /p:CoverletOutput=..\.artifacts\coverage\current-state-machines.xml `
+  /p:IncludeTestAssembly=false /p:SkipAutoProps=true
+```
+
+The generated report is `.artifacts/coverage/current-state-machines.xml`.
+
 ## Build
 
 ```powershell
@@ -72,6 +111,10 @@ The script builds the solution and launches the WPF application through the `dot
 - Automatic capture fallback from a successful but black `PrintWindow` result to `BitBlt`; compatibility mode uses `BitBlt` directly.
 - Session startup now opens the real Windows target, waits for the first frame, reports backend/state, and disposes the capture loop when stopped.
 - `SessionTaskCoordinator` serializes each session, runs modules in order, supports pause/resume and cancellation, reports the idle state, and exposes the currently executing module.
+- `FrameDispatchBus` supports two delivery modes. The queued mode keeps per-consumer workers and reports overflow/timeouts; the synchronous mode (`synchronous: true`) owns no worker and awaits the consumer inline, so one frame is fully handled before the next capture. `ChaosModeTask` now runs the synchronous mode, which removes the capture/decision race behind stale-frame clicks.
+- Synchronous dispatch has a 10 s soft watchdog (`ChaosModeTask.SynchronousConsumerTimeout`): at the deadline the consumer token is cancelled and a `ConsumerTimeout` error with the measured runtime is reported, while the publisher keeps waiting so a late click can never race the next frame.
+- `ChaosModeTask` takes an already-available fresh frame first (`IFrameSourceFreshFrame.TryTakeFresh`, `src=queued`), and only then captures on demand (`src=now`, `CaptureFrameNowAsync`) or waits (`src=wait`). Frames are still guaranteed to be captured after the last input; the `[frame]` analysis line carries `src`, `handle=<consumer ms>` and `run=<h:mm:ss>`.
+- `BgraTemplateMatcher` runs large searches (≥600k px) on a half-resolution pyramid and re-scores candidates exactly at full resolution: the full-screen 5-scale activity-flash match measured 945 ms → 207 ms on a real frame, with identical box/score at the candidate position.
 - `TaskContext` carries the real frame source, input sink, activity reporter, task log sink, the active task configuration snapshot, and an optional OCR provider. It provides latest/next frame waits, relative click/swipe, keyboard/text input, sleep, and structured logging.
 - `DiagnosticTask` verifies frame sequence, size, and pixel format. It reports progress through `SessionActivity`, writes tagged `status`/`warning` logs, and never sends input during diagnosis.
 - `ChaosModeTask` now has the first migrated page loop: OCR is run once per new frame, button text is matched inside Python-compatible relative regions, and center-confirm, confirm, continue, and enter handlers are implemented. The chaos descriptor remains `Planned` until the migration covers enough of the run loop to be safe to start from the GUI.
@@ -89,7 +132,10 @@ dotnet build AutomationPlatform.slnx
 0 warnings, 0 errors
 
 dotnet test Automation.Core.Tests\Automation.Core.Tests.csproj --no-restore
-Passed: 7, Failed: 0
+Passed: 514, Failed: 35 (pre-existing on this machine: temp-directory permission
+tests and stale log-text assertions; the count is identical with and without
+the synchronous-dispatch, active-capture, matcher and watchdog changes — see
+20-live-run-backlog.md §6)
 ```
 
 Current smoke result:

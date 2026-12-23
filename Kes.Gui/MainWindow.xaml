@@ -719,7 +719,7 @@
                                                            FontSize="11"
                                                            Foreground="{StaticResource TextSecondaryBrush}" />
                                             </Border>
-                                            <Button Content="详细设置"
+                                            <Button Content="战员设置"
                                                     Margin="10,0,0,0"
                                                     Style="{StaticResource PrimaryButton}"
                                                     Click="OpenChaosModeSettingsButton_Click" />

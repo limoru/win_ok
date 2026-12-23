@@ -16,9 +16,47 @@ public static class ChaosModeConfigSchema
     public const string SnowboundPromiseGroupName = "凝结于雪上的约定 · 铭刻记忆";
     public const string SnowMemoryPriorityKey = "选择铭刻的记忆";
     public const string SnowPrecisionMemoryPriorityKey = "选择铭刻的记忆（加工记忆）";
+
+    /// <summary>Cards accepted on the reward page; empty means no reward card is accepted.</summary>
+    public const string RewardPageCardListKey = "奖励页卡牌列表";
+
+    public const string FeatureFlagsKey = "启用的特性";
+
     public const string RecognitionFallbackWaitRoundsKey = "识别失败等待轮数";
     public const string FrameDispatchErrorAlertThresholdKey = "帧总线连续错误报警次数";
     public const string ActionRecoveryWaitFramesKey = "动作自动恢复等待帧数";
+    public const string ActionMaxAttemptsKey = "动作快速重试上限";
+
+    /// <summary>
+    /// Config groups shown for a season selection, in display order.
+    /// Equipment applies to every season: selecting a season must never hide the
+    /// equipment slots.
+    ///
+    /// Recorded constraint (not implemented yet): <b>刻印与装备互斥</b> — equipment and
+    /// engraving are mutually exclusive, so once the galaxy-song season supports
+    /// engraving it must show the engraving group <i>instead of</i> equipment, not both.
+    /// Until that swap exists this method returns both so no configuration becomes
+    /// unreachable; changing that means editing this one switch and the
+    /// GalaxySongSeasonKeepsEquipmentUntilTheEngravingSwapExists test.
+    /// </summary>
+    public static IReadOnlyList<string> SeasonContextGroupNames(string? seasonValue)
+    {
+        var groups = new List<string>(2) { EquipmentGroupName };
+        var seasonGroup = seasonValue switch
+        {
+            BrokenLightAndClawSeason => BrokenLightAndClawGroupName,
+            SnowboundPromiseSeason => SnowboundPromiseGroupName,
+            SongInGalaxySeason => EngravingGroupName,
+            _ => null
+        };
+
+        if (seasonGroup is not null)
+        {
+            groups.Add(seasonGroup);
+        }
+
+        return groups;
+    }
 
     public static TaskConfigSchema Instance { get; } = new(
         "ChaosMode",
@@ -63,6 +101,12 @@ public static class ChaosModeConfigSchema
                         minimum: 2,
                         maximum: 20,
                         "快速重试达到上限后等待若干帧再重新识别并执行恢复；避免永久卡死。"),
+                    Integer(
+                        ActionMaxAttemptsKey,
+                        5,
+                        minimum: 2,
+                        maximum: 10,
+                        "同一页面动作允许的连续快速重试次数；达到后进入自动恢复冷却并持续重新识别，不依赖页面语义变化。"),
                     Integer("存储数据保存上限大于多少", 120, minimum: 0, maximum: 170),
                     Integer("保留大于多少TB的存档", 62000),
                     Boolean("领取奖励(只使用验证卡)", false),
@@ -88,9 +132,26 @@ public static class ChaosModeConfigSchema
                     ], "卡牌名称和描述无需完整填写，输入几个关键字即可，但顺序须与游戏原文一致。"),
                     List("移除卡牌列表", ["剑幕", "剑光", "水之伞", "海潮的庇护", "作战分析"]),
                     List("闪光卡牌列表", ["展开极光", "剑雨", "缕光芒", "一缕光芒", "万众英雄"]),
-                    List("复制卡牌列表", ["展开极光", "剑雨", "缕光芒", "一缕光芒", "万众英雄"]),
+                    List(
+            FeatureFlagsKey,
+            [],
+            "按名称启用的功能模块；留空表示全部启用。填了内容则只启用列出的模块。"),
+        List("复制卡牌列表", ["展开极光", "剑雨", "缕光芒", "一缕光芒", "万众英雄"]),
+                    List(
+                        RewardPageCardListKey,
+                        [],
+                        "奖励页只接收名称包含这些关键词的卡（按顺序优先）。留空表示一律跳过，不接收任何奖励卡。"),
                     List("需要冥想的卡牌", ["剑雨", "展开极光"]),
                     Integer("多少信用点以上冥想", 300),
+                    Boolean(
+                        "按钮页快速识别",
+                        true,
+                        "获得/跳过/确认/继续/关闭这类只有按钮的页面：只做底部区域 OCR，跳过全图 OCR。"),
+                    Integer(
+                        "商店付费刷新信用点下限",
+                        0,
+                        minimum: 0,
+                        description: "当前信用点高于该值时允许付费刷新商店；0 = 只使用免费刷新。"),
                     Boolean("优先使用金币治疗", true),
                     Boolean("治疗崩溃", true),
                     Boolean("优先移除基础牌", true),
@@ -119,7 +180,15 @@ public static class ChaosModeConfigSchema
                 SnowboundPromiseGroupName,
                 [
                     List(SnowMemoryPriorityKey, [], "选择铭刻的记忆时优先匹配的卡牌名；留空时会逐张重新搜索，耗尽后随机选择。"),
-                    List(SnowPrecisionMemoryPriorityKey, [], "精密加工记忆时优先匹配的卡牌名；留空时随机选择。")
+                    Choice(
+                        SnowPrecisionMemoryPriorityKey,
+                        ["1", "2", "3"],
+                        "1",
+                        "加工记忆选牌时按位置选择：1=左、2=中、3=右，对应三张候选卡的位置。"),
+                    List(
+                        "约定优先级",
+                        [],
+                        "凝结于雪上的约定：按名称优先保留的约定。留空表示直接确认；填了内容会先用「重新搜索」刷新。")
                 ],
                 IsCollapsible: true,
                 IsInitiallyExpanded: true),

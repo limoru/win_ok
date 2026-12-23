@@ -23,6 +23,7 @@ public sealed class ConfirmationSession
     private RelativePoint? _confirmationDialogPoint;
     private HashSet<string> _confirmationDialogRouteIds = new(StringComparer.Ordinal);
     private long _lastObservedFrameSequence;
+    private long _lastActionCommandFrameSequence = -1;
     private long _lastConfirmCommandFrameSequence = -1;
     private int _distinctPageFrameCount;
     private bool _skipCommandSent;
@@ -64,9 +65,15 @@ public sealed class ConfirmationSession
         PageObservation sourceObservation)
         => new(sessionId, intent, sourceObservation);
 
-    public ConfirmationDecision ObservePage(PageObservation observation)
+    public ConfirmationDecision ObservePage(
+        PageObservation observation,
+        int sourcePageRecoveryAfterFrames = 5)
     {
         ArgumentNullException.ThrowIfNull(observation);
+        if (sourcePageRecoveryAfterFrames < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(sourcePageRecoveryAfterFrames));
+        }
         if (observation.SessionId != _sessionId)
         {
             return ConfirmationDecision.Wait("观察结果属于其他会话。");
@@ -100,6 +107,18 @@ public sealed class ConfirmationSession
 
         if (IsSourcePageStillVisible(observation))
         {
+            if (_lastActionCommandFrameSequence >= 0
+                && observation.FrameSequence - _lastActionCommandFrameSequence
+                    >= sourcePageRecoveryAfterFrames)
+            {
+                _distinctPageFrameCount = 0;
+                HasSourcePageReturned = true;
+                State = ConfirmationState.Completed;
+                return ConfirmationDecision.Completed(
+                    $"动作后来源页面连续保留 {sourcePageRecoveryAfterFrames} 帧未离开，释放会话供消费者恢复处理。",
+                    _intent);
+            }
+
             _distinctPageFrameCount = 0;
             HasSourcePageReturned = _skipCommandSent || State == ConfirmationState.ConfirmClicked;
             return ConfirmationDecision.SuppressDuplicate("来源页面仍然存在，禁止重复执行同一意图。", _intent);
@@ -114,6 +133,16 @@ public sealed class ConfirmationSession
             && IsSameConfirmationDialog(observation))
         {
             _distinctPageFrameCount = 0;
+            if (_lastConfirmCommandFrameSequence >= 0
+                && observation.FrameSequence - _lastConfirmCommandFrameSequence
+                    >= sourcePageRecoveryAfterFrames)
+            {
+                State = ConfirmationState.Failed;
+                return ConfirmationDecision.Failed(
+                    $"确认后原弹窗连续保留 {sourcePageRecoveryAfterFrames} 帧未关闭，释放会话允许重新识别并重试。",
+                    _intent);
+            }
+
             return ConfirmationDecision.Wait("原确认弹窗仍然存在，禁止重复点击。", _intent);
         }
 
@@ -123,14 +152,7 @@ public sealed class ConfirmationSession
         }
 
         if (State == ConfirmationState.AwaitingDialog)
-        {
-            if (observation.HasCenterConfirmation)
-            {
-                _distinctPageFrameCount = 0;
-                return ConfirmationDecision.Wait("等待处理中心确认弹窗。", _intent);
-            }
-
-            _distinctPageFrameCount++;
+        {            _distinctPageFrameCount++;
             if (_distinctPageFrameCount >= RequiredDistinctPageFrames)
             {
                 State = ConfirmationState.Completed;
@@ -138,6 +160,18 @@ public sealed class ConfirmationSession
             }
 
             return ConfirmationDecision.Wait("等待更多页面退出证据。", _intent);
+        }
+
+        // 确认已点、弹窗已消失、页面也确实换了：立即放行，不再等够 N 个"不同帧"。
+        if (State == ConfirmationState.ConfirmClicked
+            && !observation.HasCenterConfirmation
+            && observation.Fingerprint != _confirmationDialogFingerprint
+            && observation.RouteIds.Count > 0)
+        {
+            State = ConfirmationState.Completed;
+            return ConfirmationDecision.Completed(
+                "确认后弹窗消失且页面已变化，立即放行。",
+                _intent);
         }
 
         _distinctPageFrameCount++;
@@ -196,6 +230,7 @@ public sealed class ConfirmationSession
 
         _skipCommandSent = true;
         _lastObservedFrameSequence = Math.Max(_lastObservedFrameSequence, frameSequence);
+        _lastActionCommandFrameSequence = Math.Max(_lastActionCommandFrameSequence, frameSequence);
         return ConfirmationDecision.Wait("跳过命令已经发送，等待中心确认弹窗。", _intent);
     }
 
@@ -214,6 +249,7 @@ public sealed class ConfirmationSession
         State = ConfirmationState.ConfirmClicked;
         _lastConfirmCommandFrameSequence = frameSequence;
         _lastObservedFrameSequence = Math.Max(_lastObservedFrameSequence, frameSequence);
+        _lastActionCommandFrameSequence = Math.Max(_lastActionCommandFrameSequence, frameSequence);
         _distinctPageFrameCount = 0;
         return ConfirmationDecision.Wait("确认命令已经发送，等待来源页面离开。", _intent);
     }

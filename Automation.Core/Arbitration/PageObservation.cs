@@ -81,6 +81,13 @@ public sealed record PageObservation(
     public IReadOnlyList<string> RouteIds { get; init; } = Array.Empty<string>();
     public string? PrimaryRouteId => RouteIds.FirstOrDefault();
 
+    /// <summary>
+    /// Page-state identity that keeps digit values. Used to suppress repeated per-frame work
+    /// and logging while the screen content is unchanged — including through breathing
+    /// animations, which never alter OCR text.
+    /// </summary>
+    public PageStateKey StateKey { get; init; } = PageStateKey.Empty;
+
     public static PageObservation FromOcr(
         string sessionId,
         long frameSequence,
@@ -97,5 +104,8 @@ public sealed record PageObservation(
             PageFingerprint.FromOcr(recognition, width, height),
             centerConfirmationPoint is not null,
             centerConfirmationPoint,
-            capturedAt);
+            capturedAt)
+        {
+            StateKey = PageStateKey.FromOcr(recognition, width, height)
+        };
 }

@@ -44,8 +44,17 @@ public sealed class TemplateFeatureMatcher : IFeatureMatcher, IRuntimeFeatureMat
         string featureName,
         FeatureSearchRegion? region = null,
         double? threshold = null)
+        => Find(frame, featureName, region, threshold, new FeatureScaleRange(1, 1, 1));
+
+    public IReadOnlyList<FeatureBox> Find(
+        BgraFrame frame,
+        string featureName,
+        FeatureSearchRegion? region,
+        double? threshold,
+        FeatureScaleRange scales)
     {
         ArgumentNullException.ThrowIfNull(frame);
+        scales.Validate();
         ArgumentException.ThrowIfNullOrWhiteSpace(featureName);
         if (threshold is < -1 or > 1)
         {
@@ -84,10 +93,15 @@ public sealed class TemplateFeatureMatcher : IFeatureMatcher, IRuntimeFeatureMat
                 continue;
             }
 
-            var matches = BgraTemplateMatcher.FindMany(
-                searchFrame,
-                templateImage,
-                TemplateMatchOptions.SingleScale(effectiveThreshold, _maximumResults));
+            var matchOptions = new TemplateMatchOptions(
+                effectiveThreshold,
+                Math.Min(scales.Minimum, scales.Maximum),
+                Math.Max(scales.Minimum, scales.Maximum),
+                scales.Step,
+                _maximumResults);
+            var matches = template.WhiteGlyph
+                ? BgraTemplateMatcher.FindManyWhiteGlyph(searchFrame, templateImage, matchOptions)
+                : BgraTemplateMatcher.FindMany(searchFrame, templateImage, matchOptions);
             results.AddRange(matches.Select(match => new FeatureBox(
                 featureName,
                 match.X + bounds.X,

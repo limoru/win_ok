@@ -1,0 +1,191 @@
+{
+  "event-task|event-task-option": [
+    "event-task",
+    "battle-auto-check"
+  ],
+  "close-page|close-page": [
+    "close-page",
+    "obtain-reward",
+    "shop",
+    "boss-equipment-reward",
+    "rest",
+    "confirm",
+    "route-selection",
+    "continue",
+    "card-reward",
+    "snow-season",
+    "settlement",
+    "flash-effect"
+  ],
+  "continue|continue": [
+    "continue",
+    "route-selection",
+    "equipment"
+  ],
+  "route-selection|route-selection": [
+    "route-selection",
+    "battle-auto-check"
+  ],
+  "equipment|": [
+    "equipment",
+    "obtain-reward",
+    "boss-equipment-reward",
+    "continue"
+  ],
+  "settlement|settlement": [
+    "settlement",
+    "chaos-reward-settlement"
+  ],
+  "chaos-reward-settlement|chaos-reward-settlement": [
+    "chaos-reward-settlement",
+    "validation-card-prompt",
+    "route-selection"
+  ],
+  "obtain-reward|obtain-reward": [
+    "obtain-reward",
+    "close-page",
+    "flash-effect",
+    "equipment",
+    "route-selection",
+    "copy-member",
+    "settlement"
+  ],
+  "battle-auto-check|": [
+    "battle-auto-check"
+  ],
+  "snow-activity-flash|snow-activity-flash": [
+    "snow-activity-flash",
+    "close-page"
+  ],
+  "rest|rest": [
+    "rest",
+    "shared-confirmation",
+    "shop",
+    "route-selection"
+  ],
+  "shared-confirmation|": [
+    "shared-confirmation",
+    "shop",
+    "rest",
+    "close-page",
+    "select-card",
+    "equipment"
+  ],
+  "shop|shop": [
+    "shop",
+    "rest",
+    "shared-confirmation",
+    "select-card",
+    "remove",
+    "card-assign",
+    "equipment"
+  ],
+  "select-card|select-card-0": [
+    "select-card",
+    "remove",
+    "close-page",
+    "shop",
+    "shared-confirmation",
+    "route-selection",
+    "flash-effect"
+  ],
+  "select-card|select-card-1": [
+    "select-card",
+    "remove",
+    "shop"
+  ],
+  "remove|remove": [
+    "close-page",
+    "select-card"
+  ],
+  "boss-equipment-reward|boss-equipment-reward": [
+    "boss-equipment-reward",
+    "equipment",
+    "obtain-reward",
+    "close-page",
+    "settlement",
+    "flash-effect",
+    "route-selection"
+  ],
+  "flash-effect|flash-effect": [
+    "flash-effect",
+    "close-page",
+    "battle-auto-check",
+    "shared-confirmation",
+    "rest",
+    "obtain-reward",
+    "boss-equipment-reward"
+  ],
+  "copy-member|": [
+    "copy-member",
+    "copy-card-choice",
+    "obtain-reward"
+  ],
+  "copy-card-choice|copy-card-choice": [
+    "boss-equipment-reward",
+    "obtain-reward",
+    "copy-card-choice"
+  ],
+  "enter|enter": [
+    "enter"
+  ],
+  "select-card|select-card-2": [
+    "select-card"
+  ],
+  "select-card|select-card-3": [
+    "select-card"
+  ],
+  "select-card|select-card-4": [
+    "select-card"
+  ],
+  "snow-season|snow-event-no-icon-0": [
+    "battle-auto-check",
+    "snow-season"
+  ],
+  "snow-season|snow-event-no-icon-1": [
+    "snow-season",
+    "card-reward"
+  ],
+  "event-task|event-task-check": [
+    "event-task"
+  ],
+  "vault-interior-action|": [
+    "vault-interior-action",
+    "equipment"
+  ],
+  "select-card|select-card-5": [
+    "select-card"
+  ],
+  "snow-season|snow-event-no-icon-4": [
+    "snow-season"
+  ],
+  "confirm|confirm": [
+    "confirm",
+    "close-page",
+    "card-assign",
+    "destiny-choice",
+    "shared-confirmation"
+  ],
+  "snow-season|snow-event-no-icon-10": [
+    "snow-season"
+  ],
+  "leave|leave": [
+    "shop"
+  ],
+  "snow-season|snow-white-memory-1-0": [
+    "close-page"
+  ],
+  "select-card|select-card-6": [
+    "select-card",
+    "remove",
+    "equipment"
+  ],
+  "select-card|select-card-7": [
+    "select-card",
+    "remove"
+  ],
+  "select-card|select-card-8": [
+    "select-card",
+    "remove"
+  ]
+}

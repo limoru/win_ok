@@ -13,7 +13,6 @@ internal sealed record OcrTextBoxCandidate(
 
 internal sealed class PpOcrDetector : IDisposable
 {
-    private const int LimitSideLength = 960;
     private const int Stride = 32;
     private const float Threshold = 0.30f;
     private const float BoxThreshold = 0.50f;
@@ -31,7 +30,7 @@ internal sealed class PpOcrDetector : IDisposable
         var options = new SessionOptions
         {
             GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
-            IntraOpNumThreads = Math.Clamp(Environment.ProcessorCount / 2, 1, 4),
+            IntraOpNumThreads = OcrRuntimeOptions.Threads,
             InterOpNumThreads = 1
         };
 
@@ -47,7 +46,8 @@ internal sealed class PpOcrDetector : IDisposable
             return [];
         }
 
-        var ratio = Math.Min(1d, LimitSideLength / (double)Math.Max(frame.Width, frame.Height));
+        var limitSideLength = OcrRuntimeOptions.DetectSideLength;
+        var ratio = Math.Min(1d, limitSideLength / (double)Math.Max(frame.Width, frame.Height));
         var resizedWidth = ResizeToStride(frame.Width * ratio);
         var resizedHeight = ResizeToStride(frame.Height * ratio);
         using var source = CreateBgrMat(frame);

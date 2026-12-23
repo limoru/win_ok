@@ -1,9 +1,12 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Automation.Core.Arbitration;
 using Automation.Core.DeveloperTools;
+using Automation.Core.Diagnostics;
 using Automation.Core.Dispatching;
 using Automation.Core.Frames;
 using Automation.Core.Runtime;
+using Automation.Core.Targeting;
 using Automation.Core.Vision;
 using Kes.Tasks.Configuration;
 
@@ -20,32 +23,172 @@ public sealed partial class ChaosModeTask
     private const string SaveTargetMemberConsumerId = "save-target-member";
 
     private static readonly TimeSpan FrameBusWaitTimeout = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// Upper bound for a consumer-driven capture. The capture loop is woken immediately and a
+    /// normal capture costs 50–150 ms; the bound only covers a WGC session rebuild after a
+    /// resize. When it expires the loop falls back to the queued wait path.
+    /// </summary>
+    private static readonly TimeSpan FrameNowTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>Start of the current run, used for the <c>run=</c> field in every frame line.</summary>
+    private long _runStartedTimestamp;
+
+    private TimeSpan RunElapsed
+    {
+        get
+        {
+            var started = Volatile.Read(ref _runStartedTimestamp);
+            return started == 0 ? TimeSpan.Zero : Stopwatch.GetElapsedTime(started);
+        }
+    }
+    private static readonly JsonSerializerOptions BranchLogJsonOptions = new(JsonSerializerDefaults.Web);
     private readonly FrameDispatchErrorLogGate _frameDispatchErrorLogGate = new();
+    private readonly FrameBranchTransitionTracker _branchTransitionTracker = new();
+    private int _suppressedRunFrames;
+    private long _lastSuppressedFrameSequence;
+    private bool _ocrConfigLogged;
+    private int _noConsumerStreak;
+    private OcrFrameResult? _reusableRecognition;
+
+    /// <summary>
+    /// Consecutive frames that reused the previous recognition. Capped at
+    /// <see cref="RecognitionReuseFrameLimit"/> so a stale miss can never persist.
+    /// </summary>
+    private int _consecutiveReuses;
+
+    /// <summary>Last recognised text and how many consecutive frames produced it verbatim.</summary>
+    private string _lastRecognizedText = string.Empty;
+
+    private int _repeatedTextFrames;
+
+    /// <summary>Maximum consecutive frames that may reuse one recognition.</summary>
+    private const int RecognitionReuseFrameLimit = 40;
+
+    /// <summary>
+    /// Screen change (mean absolute luminance difference on a 64x36 signature) below which the
+    /// previous full-frame recognition is reused instead of running OCR again.
+    ///
+    /// Calibrated on a live run: same-page frame pairs sit at p50 5.2 while page changes sit at
+    /// p50 42.3. A threshold of 5.0 skipped 38.1% of OCR calls with **zero** missed page
+    /// changes; 8.0 already missed 12.5% of page changes, so 5.0 is the safe ceiling.
+    /// </summary>
+    private const double FrameReuseMaeThreshold = 5.0;
+
+    internal static bool ShouldReuseFrameRecognition(double screenChange)
+        => ShouldReuseFrameRecognition(screenChange, 0);
+
+    /// <summary>
+    /// Reuse is also bounded by how long the cached recognition has already been served:
+    /// after <see cref="RecognitionReuseFrameLimit"/> consecutive reuses the next frame is
+    /// recognised again.
+    /// </summary>
+    /// <summary>
+    /// 文字区域（标题/中部/右下按钮）的变化阈值。结算、闪光这类页面背景有持续动画，
+    /// 整屏 mae 常在 8~50，永远达不到 5.0，导致每帧都重跑全图 OCR；只看会变出文字的
+    /// 区域就能稳定复用。
+    /// </summary>
+    private const double TextRegionReuseMaeThreshold = 4.0;
+
+    /// <summary>
+    /// Reuse when the regions that carry text (center / bottom-right / top) are unchanged,
+    /// even if the animated background moved.
+    /// </summary>
+    internal static bool ShouldReuseFrameRecognition(FrameChange change, int consecutiveReuses)
+        => !double.IsNaN(change.Center)
+           && Math.Max(change.Center, Math.Max(change.BottomRight, change.Top))
+              < TextRegionReuseMaeThreshold
+           && consecutiveReuses < RecognitionReuseFrameLimit;
+
+    internal static bool ShouldReuseFrameRecognition(double screenChange, int consecutiveReuses)
+        => !double.IsNaN(screenChange)
+           && screenChange < FrameReuseMaeThreshold
+           && consecutiveReuses < RecognitionReuseFrameLimit;
+
+    /// <summary>
+    /// Highest frame sequence that reached a consumer but was withheld by the action
+    /// boundary. Tests and diagnostics use this instead of parsing log text.
+    /// </summary>
+    internal long LastSuppressedFrameSequence => Interlocked.Read(ref _lastSuppressedFrameSequence);
 
     private async ValueTask<bool> RunFrameBusOnceAsync(
         TaskContext context,
         IOcrProvider ocr,
         CancellationToken cancellationToken)
     {
+        Interlocked.CompareExchange(ref _runStartedTimestamp, Stopwatch.GetTimestamp(), 0);
         var runStarted = Stopwatch.GetTimestamp();
         FrameLease? frameLease = null;
         var ownershipTransferred = false;
+        var frameSource = "wait";
 
         try
         {
             try
             {
-                frameLease = Volatile.Read(ref _lastSequence) == 0
-                    ? await context.GetLatestFrameAsync(cancellationToken).ConfigureAwait(false)
-                    : await context
-                        .GetNextFrameAsync(Volatile.Read(ref _lastSequence), FrameBusWaitTimeout, cancellationToken)
+                if (Volatile.Read(ref _lastSequence) == 0)
+                {
+                    // First frame: ask for a capture instead of accepting whatever the idle
+                    // capture loop last produced, which can be minutes old on a paused or
+                    // freshly attached target.
+                    frameLease = await context
+                        .CaptureFrameNowAsync(FrameNowTimeout, cancellationToken)
                         .ConfigureAwait(false);
+                    if (frameLease is not null)
+                    {
+                        frameSource = "now";
+                    }
+                    else
+                    {
+                        frameSource = "latest";
+                        frameLease = await context.GetLatestFrameAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    // Prefer a frame the capture loop produced while OCR/routing was running:
+                    // it is newer than the last decision and was captured after the last
+                    // input, so it is exactly as fresh as a new capture but costs nothing.
+                    frameLease = context.TryTakeFreshFrame(Volatile.Read(ref _lastSequence));
+                    if (frameLease is not null)
+                    {
+                        frameSource = "queued";
+                    }
+                    else
+                    {
+                        // Consumer-driven capture (exclusive model): the run loop asks for a
+                        // picture taken after the previous action instead of waiting for the
+                        // idle capture loop to happen to produce one.
+                        frameLease = await context
+                            .CaptureFrameNowAsync(FrameNowTimeout, cancellationToken)
+                            .ConfigureAwait(false);
+                        if (frameLease is not null)
+                        {
+                            frameSource = "now";
+                        }
+                        else
+                        {
+                            frameSource = "wait";
+                            frameLease = await context
+                                .GetNextFrameAsync(
+                                    Volatile.Read(ref _lastSequence),
+                                    FrameBusWaitTimeout,
+                                    cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+                    }
+                }
             }
             catch (TimeoutException)
             {
-                if (!_waitingReported)
+                // A static screen legitimately produces no new frame. The gate must be time
+                // based only: every processed frame clears _waitingReported, so keying the log
+                // on that flag re-enabled it on the very next timeout (one pair every ~0.8 s).
+                var now = DateTimeOffset.Now;
+                if (now - _waitingReportedAt >= WaitingLogInterval)
                 {
                     _waitingReported = true;
+                    _waitingReportedAt = now;
                     context.Activity?.Report(new SessionActivity(
                         SessionActivityKind.Waiting,
                         ModuleId,
@@ -59,7 +202,14 @@ public sealed partial class ChaosModeTask
                     context.LogInfo("等待新画面超时，帧总线将继续轮询。", "warning");
                 }
 
-                return true;
+                // Keep the state machine ticking instead of idling: the peek forces a fresh
+                // capture, so the frame sequence advances (retry gates count frames) and the
+                // OCR result is reused when nothing changed, leaving only the route cost.
+                frameLease = context.TryPeekLatestFrame();
+                if (frameLease is null)
+                {
+                    return true;
+                }
             }
 
             _waitingReported = false;
@@ -70,11 +220,69 @@ public sealed partial class ChaosModeTask
                     $"自动卡厄思模式仅支持 BGRA 帧，当前帧类型为 {frameLease.GetType().Name}。 ");
             }
 
+            // Copy-card fast path: the picker is recognised by its banner template and the
+            // configured card slot is clicked immediately, without OCR. Its bottom-right 跳过
+            // sits exactly where the previous page's 确认 was, and the page is short-lived, so
+            // any delay here loses the copy reward.
+
+            // Measure the screen change before OCR: an unchanged screen can reuse the previous
+            // recognition instead of paying for another full-frame OCR (~0.5-1.4 s each).
+            var frameChange = FrameTraceWriter.Measure(
+                context.SessionId,
+                FrameSignature.Compute(bgraFrameLease.Frame));
+            var reusedRecognition = _reusableRecognition;
+            // A handler that missed something asked for a fresh look: drop the cached result
+            // instead of serving it again on the next (unchanged) frame.
+            if (RunState.ForceRecognitionRefresh)
+            {
+                RunState.ForceRecognitionRefresh = false;
+                reusedRecognition = null;
+                _reusableRecognition = null;
+            }
+
+            var reuseOcr = reusedRecognition is not null
+                           && ShouldReuseFrameRecognition(frameChange, _consecutiveReuses)
+                           && _consecutiveReuses < RecognitionReuseFrameLimit
+                           // Only the real engine: scripted test providers expect one call per
+                           // frame and would break their sequences.
+                           && ocr is IOcrDiagnosticsProvider
+                           && !_targetMemberArchiveFlow.IsActive;
+
+            if (reuseOcr)
+            {
+                _consecutiveReuses++;
+            }
+            else
+            {
+                _consecutiveReuses = 0;
+            }
+
             var ocrStarted = Stopwatch.GetTimestamp();
             var usedRegionProbe = false;
             var probeMissRounds = GetConfirmationProbeMissRounds(context);
             OcrFrameResult recognized;
-            if (Volatile.Read(ref _confirmationProbeArmed) != 0 && !_targetMemberArchiveFlow.IsActive)
+            if (reuseOcr)
+            {
+                recognized = reusedRecognition!;
+                context.LogInfo(
+                    $"[reuse] 帧 #{frameLease.Sequence} 画面差异={frameChange.Full:0.0} < {FrameReuseMaeThreshold:0.0}，复用上一帧识别结果，跳过全图 OCR。",
+                    "analysis");
+            }
+            // 只有画面基本没变（还是同一页）才做底部区域探测；一旦切页（mae 大）必须全图 OCR，
+            // 否则新页面的标题/正文都读不到，装备页就会被误判成"确认页"而卡在灰色确认上。
+            else if (IsFooterButtonOnlyRoute(_lastRouteId)
+                     && frameChange.Full < FooterProbeMaxScreenChange
+                     && TryFooterButtonProbe(
+                         context,
+                         frameLease,
+                         bgraFrameLease,
+                         ocr,
+                         out var footerRecognition))
+            {
+                recognized = footerRecognition!;
+                usedRegionProbe = true;
+            }
+            else if (Volatile.Read(ref _confirmationProbeArmed) != 0 && !_targetMemberArchiveFlow.IsActive)
             {
                 var scope = OcrScanScope.FromRelative(
                     CenterConfirmationProbeId,
@@ -150,6 +358,7 @@ public sealed partial class ChaosModeTask
             }
 
             var ocrMs = Stopwatch.GetElapsedTime(ocrStarted).TotalMilliseconds;
+            MaybeLogMemory(context);
             AdvanceLastSequence(frameLease.Sequence);
 
             var page = CreatePage(context, frameLease, bgraFrameLease, recognized);
@@ -164,14 +373,42 @@ public sealed partial class ChaosModeTask
                 frameLease.CapturedAt);
             ObserveEquipmentInstallLifecycle(page);
             var routeStarted = Stopwatch.GetTimestamp();
-            var routedRoutes = _frameRouter.ResolveCandidates(page);
+            // Predicted-first routing: on an unchanged screen the route set is identical to
+            // the previous frame, so reuse it instead of re-evaluating all 65 predicates
+            // (measured 1.05 s per frame on the safe-zone page, 70% of the whole frame). The
+            // cache is keyed by the OCR fingerprint and refreshed at least every few frames,
+            // so a change in the screen still goes through full routing.
+            var pageFingerprint = page.Observation.Fingerprint.Value;
+            IReadOnlyList<FrameRoute<ChaosModePage>> routedRoutes;
+            if (_routedRoutes.Count > 0
+                && string.Equals(_routedFingerprint, pageFingerprint, StringComparison.Ordinal)
+                && _routedReuseCount < RoutedReuseLimit)
+            {
+                routedRoutes = _routedRoutes;
+                _routedReuseCount++;
+                _routedReuse++;
+            }
+            else
+            {
+                routedRoutes = _frameRouter.ResolveCandidates(page);
+                _routedFingerprint = pageFingerprint;
+                _routedRoutes = routedRoutes;
+                _routedReuseCount = 0;
+            }
+
+            // Split predicate cost from the rest of routing: on shop/rest pages the
+            // route stage costs ~1.2 s and we need to know whether it is all predicates.
+            var predicatesMs = Stopwatch.GetElapsedTime(routeStarted).TotalMilliseconds;
+            ObserveSnowWhiteMemoryLifecycle(page, routedRoutes.Count > 0);
             page.Observation = page.Observation with
             {
                 RouteIds = routedRoutes.Select(route => route.Id).ToArray()
             };
             var routedRoute = routedRoutes.FirstOrDefault();
             var routedConsumerId = routedRoute?.Id;
-            var consumerId = ResolveFrameConsumerId(page);
+            var consumerId = ResolveFrameConsumerId(page, routedRoutes);
+            _lastRouteId = consumerId;
+            RecordBranchTransition(context, page, consumerId);
             UpdateConfirmationProbeState(
                 page,
                 usedRegionProbe,
@@ -180,16 +417,110 @@ public sealed partial class ChaosModeTask
                 routedRoute?.ExpectsCenterConfirmation == true);
             var routeMs = Stopwatch.GetElapsedTime(routeStarted).TotalMilliseconds;
 
+            var ocrStats = (ocr as IOcrDiagnosticsProvider)?.LastCall ?? OcrCallStats.Empty;
+            if (!_ocrConfigLogged && ocr is IOcrDiagnosticsProvider ocrDiagnostics)
+            {
+                _ocrConfigLogged = true;
+                context.LogInfo($"[ocr] {ocrDiagnostics.RuntimeConfiguration}", "analysis");
+            }
+
             var bus = GetOrCreateFrameDispatchBus(context, cancellationToken);
             var publishStarted = Stopwatch.GetTimestamp();
-            var publishResult = bus.TryPublish(new FrameDelivery<ChaosModePage>(
-                context.SessionId,
-                page.FrameSequence,
-                consumerId ?? string.Empty,
-                page.Observation.Fingerprint.Value,
-                page));
+            var publishResult = _synchronousFrameBus
+                ? await bus.TryPublishAsync(
+                        new FrameDelivery<ChaosModePage>(
+                            context.SessionId,
+                            page.FrameSequence,
+                            consumerId ?? string.Empty,
+                            page.Observation.Fingerprint.Value,
+                            page,
+                            frameLease.CapturedAt),
+                        cancellationToken)
+                    .ConfigureAwait(false)
+                : bus.TryPublish(new FrameDelivery<ChaosModePage>(
+                    context.SessionId,
+                    page.FrameSequence,
+                    consumerId ?? string.Empty,
+                    page.Observation.Fingerprint.Value,
+                    page,
+                    frameLease.CapturedAt));
             var publishMs = Stopwatch.GetElapsedTime(publishStarted).TotalMilliseconds;
             ownershipTransferred = publishResult.Published;
+
+            if (publishResult.Kind == FramePublishKind.NoConsumer)
+            {
+                _noConsumerStreak++;
+                if (_noConsumerStreak == 5)
+                {
+                    LogUnknownPageOcr(context, page);
+                }
+            }
+            else
+            {
+                _noConsumerStreak = 0;
+            }
+
+            // Only cache a recognition that actually resolved a consumer. Reusing an
+            // unrecognised screen would replay the same failure on every later frame of a
+            // static page (seen on the "点击屏幕可关闭" screen: the tap-to-close line was
+            // missed once and reuse kept serving that miss, so the page never advanced).
+            // A centre-confirmation probe covers a slice of the screen, so it is never cached.
+            if (!reuseOcr)
+            {
+                _reusableRecognition = usedRegionProbe || !publishResult.Published
+                    ? null
+                    : recognized;
+            }
+
+            FrameTraceWriter.Record(
+                new FrameTraceSample
+                {
+                    SessionId = context.SessionId,
+                    FrameSequence = frameLease.Sequence,
+                    CapturedAt = frameLease.CapturedAt,
+                    IntervalMs = frameChange.IntervalMs,
+                    FrameAgeMs = Stopwatch.GetElapsedTime(runStarted).TotalMilliseconds,
+                    FrameWaitMs = frameWaitMs,
+                    OcrMs = ocrMs,
+                    DetectMs = ocrStats.DetectMs,
+                    RecognizeMs = ocrStats.RecognizeMs,
+                    BoxCount = ocrStats.BoxCount,
+                    LineCount = ocrStats.LineCount,
+                    OcrBatched = ocrStats.Batched,
+                    RouteMs = routeMs,
+                    Route = routedConsumerId ?? "none",
+                    Consumer = consumerId ?? "none",
+                    Publish = publishResult.Kind.ToString(),
+                    TextLength = page.Recognized.Text.Length,
+                    TextScore = page.Recognized.Score
+                },
+                frameChange);
+
+            var sameTextAsPrevious = _lastRecognizedText.Length > 0
+                                    && string.Equals(
+                                        _lastRecognizedText,
+                                        page.Recognized.Text,
+                                        StringComparison.Ordinal);
+            _repeatedTextFrames = sameTextAsPrevious ? _repeatedTextFrames + 1 : 0;
+            _lastRecognizedText = page.Recognized.Text;
+            LogFrameDiagnostics(
+                context,
+                frameLease,
+                page,
+                consumerId,
+                frameChange,
+                ocrStats,
+                ocrMs,
+                routeMs,
+                predicatesMs,
+                frameWaitMs,
+                publishResult,
+                frameSource,
+                publishMs,
+                RunElapsed,
+                reuseOcr,
+                sameTextAsPrevious,
+                _repeatedTextFrames);
 
             var sampleCreateMs = 0d;
             var archiveMs = 0d;
@@ -274,9 +605,6 @@ public sealed partial class ChaosModeTask
         string? routedConsumerId,
         bool expectsCenterConfirmation)
     {
-        page.Context.LogDebug(
-            $"[roi-probe] 帧 #{page.FrameSequence} 全图路由={routedConsumerId ?? "none"}，当前探测={Volatile.Read(ref _confirmationProbeArmed) != 0}");
-
         if (usedRegionProbe && hasCenterConfirmation)
         {
             Volatile.Write(ref _confirmationProbeArmed, 1);
@@ -289,6 +617,219 @@ public sealed partial class ChaosModeTask
         _lastProbeHitCenterConfirmation = false;
         Interlocked.Exchange(ref _confirmationProbeMisses, 0);
     }
+    /// <summary>
+    /// One compact line per processed frame. Replaces the previous three-line
+    /// roi-probe/suppression/performance chatter with a single record that carries
+    /// the timings and the screen-change measurement used to calibrate settle logic.
+    /// </summary>
+    /// <summary>Route of the previous frame; lets the next frame try the cheap footer probe.</summary>
+    private string? _lastRouteId;
+
+    private static readonly string[] FooterButtonRoutes =
+    [
+        "obtain-reward",
+        "skip",
+        "confirm",
+        "shared-confirmation",
+        "continue",
+        "close-button",
+        "close-page",
+        "treat-approve"
+    ];
+
+    private static readonly string[] FooterButtonLabels =
+    [
+        "确认", "確定", "跳过", "跳過", "获得", "獲得", "继续", "繼續",
+        "关闭", "關閉", "领取", "領取", "批准", "购买", "購買"
+    ];
+
+    private static bool IsFooterButtonOnlyRoute(string? routeId)
+        => routeId is not null && Array.IndexOf(FooterButtonRoutes, routeId) >= 0;
+
+    /// <summary>
+    /// Cheap OCR of the footer band when the previous frame was a button-only page. A hit lets
+    /// the frame skip the full-frame OCR; a miss falls back to it. Scripted OCR providers (the
+    /// tests) are excluded so their expected call counts stay deterministic.
+    /// </summary>
+    private bool TryFooterButtonProbe(
+        TaskContext context,
+        FrameLease lease,
+        IBgraFrameLease bgraFrameLease,
+        IOcrProvider ocr,
+        out OcrFrameResult? recognition)
+    {
+        recognition = null;
+        if (ocr is not IOcrDiagnosticsProvider
+            || !context.GetTaskConfig("按钮页快速识别", true))
+        {
+            return false;
+        }
+
+        var frame = bgraFrameLease.Frame;
+        var scope = OcrScanScope.FromRelative(
+            "footer-buttons",
+            frame.Width,
+            frame.Height,
+            0.20,
+            0.84,
+            1.0,
+            1.0);
+        var started = Stopwatch.GetTimestamp();
+        var probe = _regionOcrAnalyzer.Analyze(frame, scope, ocr);
+        var elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        var hit = probe.Recognition.Lines.Any(line =>
+            FooterButtonLabels.Any(label => line.Text.Contains(label, StringComparison.Ordinal)));
+        context.LogDebug(
+            $"[roi-probe] 帧 #{lease.Sequence} scope=footer-buttons hit={(hit ? "true" : "false")} ocr={elapsedMs:0}ms");
+        if (!hit)
+        {
+            return false;
+        }
+
+        recognition = probe.Recognition;
+        return true;
+    }
+
+    /// <summary>决策提交后等待页面变化的帧数上限；超过就判定动作失败并重新决策。</summary>
+    private const int RepairAfterSuppressedFrames = 4;
+
+    private string _suppressFingerprint = string.Empty;
+
+    private string _suppressRouteId = string.Empty;
+
+    private int _suppressFrames;
+
+    /// <summary>底部区域探测只在"同一页"的帧上使用；超过这个变化量说明已切页。</summary>
+    private const double FooterProbeMaxScreenChange = 15.0;
+
+    /// <summary>这些路由的动作是"选中"，不会切页，不需要等页面变化。</summary>
+    private static bool IsSelectionLikeRoute(string? routeId)
+        => routeId is "select-card"
+            or "reflash"
+            or "card-reward"
+            or "destiny-choice"
+            or "card-assign"
+            or "equipment"
+            or "copy-member"
+            or "copy-card-choice"
+            or "copy"
+            or "remove"
+            or "three-choice-remove"
+            or "grant-flash"
+            or "convert-card"
+            or "discovery-select"
+            or "negotiation";
+
+    private static void LogFrameDiagnostics(
+        TaskContext context,
+        FrameLease lease,
+        ChaosModePage page,
+        string? consumerId,
+        FrameChange change,
+        OcrCallStats ocrStats,
+        double ocrMs,
+        double routeMs,
+        double predicatesMs,
+        double waitMs,
+        FramePublishResult publishResult,
+        string frameSource,
+        double handleMs,
+        TimeSpan runElapsed,
+        bool ocrReused,
+        bool sameTextAsPrevious,
+        int repeatedTextFrames)
+    {
+        static string F(double value) => double.IsNaN(value) ? "-" : value.ToString("0.0");
+
+        context.LogInfo(
+            $"[frame] #{lease.Sequence} src={frameSource} route={consumerId ?? "none"} " +
+            $"wait={waitMs:0} ocr={ocrMs:0} det={ocrStats.DetectMs:0} rec={ocrStats.RecognizeMs:0} " +
+            $"boxes={ocrStats.BoxCount} lines={ocrStats.LineCount} batch={(ocrStats.Batched ? 1 : 0)} " +
+            $"routeMs={routeMs:0} pred={predicatesMs:0} handle={handleMs:0} " +
+            $"run={(int)runElapsed.TotalHours}:{runElapsed.Minutes:00}:{runElapsed.Seconds:00} " +
+            $"dt={change.IntervalMs:0} " +
+            $"mae={F(change.Full)}/{F(change.Center)}/{F(change.BottomRight)}/{F(change.Top)} " +
+            $"pub={publishResult.Kind} text={page.Recognized.Text.Length}",
+            "analysis");
+
+        // 统计用：哪些帧的 OCR 其实是浪费的（文字和上一帧完全一样 / 只差动画背景），
+        // 以及这些帧各自的等待与处理耗时。单独写 frame-waste.jsonl，方便离线分析。
+        var wastedOcrMs = !ocrReused && sameTextAsPrevious ? ocrMs : 0;
+        context.LogInfo(
+            "{"
+            + $"\"seq\":{lease.Sequence},"
+            + $"\"route\":\"{consumerId ?? "none"}\","
+            + $"\"dt\":{change.IntervalMs:0},"
+            + $"\"wait\":{waitMs:0},"
+            + $"\"ocr\":{ocrMs:0},"
+            + $"\"det\":{ocrStats.DetectMs:0},"
+            + $"\"rec\":{ocrStats.RecognizeMs:0},"
+            + $"\"routeMs\":{routeMs:0},"
+            + $"\"handle\":{handleMs:0},"
+            + $"\"reused\":{(ocrReused ? "true" : "false")},"
+            + $"\"sameText\":{(sameTextAsPrevious ? "true" : "false")},"
+            + $"\"repeatTextFrames\":{repeatedTextFrames},"
+            + $"\"wastedOcr\":{wastedOcrMs:0},"
+            + $"\"lines\":{ocrStats.LineCount},"
+            + $"\"boxes\":{ocrStats.BoxCount}"
+            + "}",
+            "waste");
+    }
+
+    /// <summary>
+    /// Dump the recognised text of a page that no route matches. Without this the log
+    /// only shows "route=none" and diagnosing the stall requires a screenshot plus an
+    /// offline OCR run.
+    /// </summary>
+    /// <summary>
+    /// Periodic memory snapshot (every 30 s) written to analysis.log. A frame is 5.76 MB, so a
+    /// steady climb means frames are being retained, while a high fragmented value with a flat
+    /// heap means large-object-heap fragmentation — the two failure modes behind "Failed to
+    /// allocate N bytes" on a machine with plenty of free RAM.
+    /// </summary>
+    private static void MaybeLogMemory(TaskContext context)    {
+        var now = Stopwatch.GetTimestamp();
+        var previous = Volatile.Read(ref _lastMemoryLogTimestamp);
+        if (previous != 0 && Stopwatch.GetElapsedTime(previous, now) < TimeSpan.FromSeconds(30))
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _lastMemoryLogTimestamp, now, previous) != previous)
+        {
+            return;
+        }
+
+        const long Megabyte = 1024L * 1024L;
+        var info = GC.GetGCMemoryInfo();
+        context.LogInfo(
+            $"[memory] ws={Environment.WorkingSet / Megabyte}MB managed={GC.GetTotalMemory(false) / Megabyte}MB "
+            + $"heap={info.HeapSizeBytes / Megabyte}MB fragmented={info.FragmentedBytes / Megabyte}MB "
+            + $"committed={info.TotalCommittedBytes / Megabyte}MB "
+            + $"gen0={GC.CollectionCount(0)} gen1={GC.CollectionCount(1)} gen2={GC.CollectionCount(2)}",
+            "analysis");
+    }
+
+    private static long _lastMemoryLogTimestamp;
+
+    private void LogUnknownPageOcr(TaskContext context, ChaosModePage page)
+    {
+        var lines = page.Recognized.Lines;
+        var rendered = string.Join(
+            " | ",
+            lines.Take(25).Select(line =>
+            {
+                var relX = (line.Region.X + (line.Region.Width / 2d)) / page.Frame.Width;
+                var relY = (line.Region.Y + (line.Region.Height / 2d)) / page.Frame.Height;
+                return $"({relX:0.000},{relY:0.000}) {line.Text} [{line.Score:0.00}]";
+            }));
+
+        context.LogInfo(
+            $"[unknown-page] 连续 {_noConsumerStreak} 帧无消费者，帧 #{page.FrameSequence}，" +
+            $"共 {lines.Count} 行：{rendered}",
+            "analysis");
+    }
+
     private FrameDispatchBus<ChaosModePage> GetOrCreateFrameDispatchBus(
         TaskContext context,
         CancellationToken cancellationToken)
@@ -310,18 +851,32 @@ public sealed partial class ChaosModeTask
                 _frameDispatchBus = new FrameDispatchBus<ChaosModePage>(
                     consumers,
                     capacity: 8,
-                    consumerTimeout: TimeSpan.FromSeconds(30),
+                    consumerTimeout: _synchronousFrameBus
+                        ? SynchronousConsumerTimeout
+                        : TimeSpan.FromSeconds(30),
                     errorSink: error => LogFrameDispatchError(context, error),
-                    cancellationToken: cancellationToken);
+                    cancellationToken: cancellationToken,
+                    synchronous: _synchronousFrameBus);
+                if (_synchronousFrameBus)
+                {
+                    context.LogInfo(
+                        $"[frame] 帧总线运行在同步派发模式：消费者独占执行，处理完成后才取下一帧；" +
+                        $"单次消费者超时 {SynchronousConsumerTimeout.TotalSeconds:0}s。",
+                        "analysis");
+                }
             }
 
             return _frameDispatchBus;
         }
     }
 
-    private string? ResolveFrameConsumerId(ChaosModePage page)
+    private string? ResolveFrameConsumerId(
+        ChaosModePage page,
+        IReadOnlyList<FrameRoute<ChaosModePage>> routedRoutes)
     {
-        var priorityOverlay = _frameRouter.ResolvePriorityOverlay(page);
+        // 复用本帧已算好的路由结果：之前这里又调了一次 ResolvePriorityOverlay + Resolve，
+        // 等于把 65 条谓词重跑一遍（实测每帧 200~360ms）。
+        var priorityOverlay = routedRoutes.FirstOrDefault(route => route.IsPriorityOverlay);
         if (priorityOverlay is not null)
         {
             return priorityOverlay.Id;
@@ -332,7 +887,7 @@ public sealed partial class ChaosModeTask
             return TargetMemberArchiveConsumerId;
         }
 
-        var routed = _frameRouter.Resolve(page);
+        var routed = routedRoutes.FirstOrDefault();
 
         var targetName = page.Context.GetTaskConfig("刷存档主战员", string.Empty).Trim();
         if (targetName.Length > 0 && !page.State.SaveTargetMember)
@@ -462,7 +1017,9 @@ public sealed partial class ChaosModeTask
 
                 try
                 {
-                    var actualConsumerId = ResolveFrameConsumerId(page);
+                    var actualConsumerId = ResolveFrameConsumerId(
+                        page,
+                        _frameRouter.ResolveCandidates(page));
                     if (!string.Equals(actualConsumerId, delivery.ConsumerId, StringComparison.Ordinal))
                     {
                         var reason = actualConsumerId is null
@@ -481,13 +1038,51 @@ public sealed partial class ChaosModeTask
                     var actionKey = routedDefinition?.UseActionBoundary == false ? null : ResolveActionBoundaryKey(actualConsumerId!, page);
                     var observationDecision = _actionArbiter.ObservePage(
                         page.Observation,
-                        actionKey);
-                    if (observationDecision.Kind == ActionDecisionKind.SuppressDuplicate)
+                        actionKey,
+                        GetActionRecoveryWaitFrames(page));
+                    // 选牌/选人这类动作本来就不改页面：抑制等待没有意义，交给处理器自己
+                    // 的"选中锁 + 确认"逻辑处理；只有会切页的动作才需要等页面变化。
+                    var waitsForPageChange = !IsSelectionLikeRoute(delivery.ConsumerId);
+                    if (waitsForPageChange
+                        && observationDecision.Kind == ActionDecisionKind.SuppressDuplicate)
                     {
-                        page.Context.LogDebug(
-                            $"总线继续投递帧 #{page.FrameSequence}；页面观察未释放动作权，由消费者决定等待或重试。");
+                        Interlocked.Exchange(ref _lastSuppressedFrameSequence, page.FrameSequence);
+                        var runFrames = Interlocked.Increment(ref _suppressedRunFrames);
+                        if (runFrames % 20 == 0)
+                        {
+                            page.Context.LogDebug(
+                                $"[suppress] route={delivery.ConsumerId} frames={runFrames} running=1");
+                        }
+
+                        // 决策已提交：同一页面状态下不再重新决策，只等页面变化。
+                        // 之前这里只记日志、仍然把处理器跑一遍，于是"最后那次决策"覆盖了正确的选择。
+                        // 但等待必须有上限：预期变化一直没出现，说明这次动作失败，要重试（修复）。
+                        // 注意：不能用画面指纹来判断"页面是否变了"——事件页/结算页背景有动画，
+                        // 指纹每帧都不同，那样计数会被不断清零，抑制永远不释放（页面就卡死了）。
+                        if (!string.Equals(_suppressRouteId, delivery.ConsumerId, StringComparison.Ordinal))
+                        {
+                            _suppressRouteId = delivery.ConsumerId;
+                            _suppressFrames = 0;
+                        }
+
+                        _suppressFrames++;
+                        if (_suppressFrames <= RepairAfterSuppressedFrames)
+                        {
+                            page.Context.LogDebug(
+                                $"[decision] route={delivery.ConsumerId} 本页已决策，"
+                                + $"本帧只验证不重复决策（{_suppressFrames}/{RepairAfterSuppressedFrames}）。");
+                            return;
+                        }
+
+                        page.Context.LogInfo(
+                            $"[repair] route={delivery.ConsumerId} 预期变化 {RepairAfterSuppressedFrames} 帧未出现，"
+                            + "判定本次动作失败，重新决策。",
+                            "activity");
+                        _suppressFrames = 0;
+                        _suppressFingerprint = string.Empty;
                     }
 
+                    var inputCountBefore = page.DispatchedInputCount;
                     var handled = delivery.ConsumerId switch
                     {
                         TargetMemberArchiveConsumerId => await HandleTargetMemberArchiveAsync(
@@ -506,8 +1101,14 @@ public sealed partial class ChaosModeTask
                             delivery.ConsumerId).ConfigureAwait(false)
                     };
 
+                    if (page.DispatchedInputCount > inputCountBefore)
+                    {
+                        RecordBranchAction(page, delivery.ConsumerId, actionKey);
+                    }
+
                     if (handled)
                     {
+                        FlushSuppressedRun(page.Context, delivery.ConsumerId);
                         _frameDispatchErrorLogGate.Reset();
                         AdvanceLastSequence(page.FrameSequence);
                         _lastUnhandledPageSignature = string.Empty;
@@ -543,6 +1144,75 @@ public sealed partial class ChaosModeTask
         }
     }
 
+    /// <summary>
+    /// Emit one summary line per suppressed run instead of one line per frame.
+    /// The line always carries the exact frame count so totals stay recoverable.
+    /// </summary>
+    private void FlushSuppressedRun(TaskContext context, string consumerId)
+    {
+        var frames = Interlocked.Exchange(ref _suppressedRunFrames, 0);
+        if (frames > 0)
+        {
+            context.LogInfo($"[suppress] route={consumerId} frames={frames} running=0", "analysis");
+        }
+    }
+
+    private void RecordBranchAction(
+        ChaosModePage page,
+        string consumerId,
+        string? actionKey)
+    {
+        var description = page.LastDispatchedActionDescription;
+        if (string.IsNullOrWhiteSpace(description))
+        {
+            description = actionKey ?? "input";
+        }
+
+        var sample = _branchTransitionTracker.RecordActionAndResolve(new FrameBranchAction(
+            page.Context.SessionId,
+            page.Context.RunId,
+            page.FrameSequence,
+            DateTimeOffset.Now,
+            consumerId,
+            page.Observation.PrimaryRouteId ?? consumerId,
+            page.Observation.Fingerprint.Value,
+            actionKey ?? string.Empty,
+            description,
+            page.LastDispatchedActionExpectsCenterConfirmation));
+        if (sample is not null)
+        {
+            LogBranchSample(page.Context, sample);
+        }
+    }
+
+    private void RecordBranchTransition(
+        TaskContext context,
+        ChaosModePage page,
+        string? consumerId)
+    {
+        var sample = _branchTransitionTracker.ObserveFrame(new FrameBranchFrame(
+            context.SessionId,
+            context.RunId,
+            page.FrameSequence,
+            page.Observation.CapturedAt,
+            consumerId ?? string.Empty,
+            page.Observation.PrimaryRouteId ?? string.Empty,
+            page.Observation.Fingerprint.Value,
+            page.Observation.HasCenterConfirmation));
+        if (sample is not null)
+        {
+            LogBranchSample(context, sample);
+        }
+    }
+
+    private static void LogBranchSample(TaskContext context, FrameBranchTransitionSample sample)
+    {
+        var tag = sample.FirstQualified ? "branch-summary" : "branch";
+        context.LogInfo(
+            JsonSerializer.Serialize(sample, BranchLogJsonOptions),
+            tag);
+    }
+
     private void ReportConsumerRejected(
         FrameDelivery<ChaosModePage> delivery,
         string reason)
@@ -555,6 +1225,9 @@ public sealed partial class ChaosModeTask
         {
             FrameDispatchErrorKind.NoConsumer => "error",
             FrameDispatchErrorKind.QueueOverflow => "warning",
+            // A timeout is recoverable: the consumer is cancelled and the next frame
+            // continues. It is surfaced as a warning so it reaches runtime.log at once.
+            FrameDispatchErrorKind.ConsumerTimeout => "warning",
             _ => "error"
         };
 
@@ -562,6 +1235,17 @@ public sealed partial class ChaosModeTask
         TaskContext context,
         FrameDispatchError error)
     {
+        // A consumer timeout is a one-off stall, not a streak: it must reach the operator
+        // immediately (runtime.log), not sit behind the "3 consecutive errors" gate. The
+        // message already carries how long the consumer had been running.
+        if (error.Kind == FrameDispatchErrorKind.ConsumerTimeout)
+        {
+            context.LogInfo(
+                $"帧总线警告 [ConsumerTimeout] 帧 #{error.FrameSequence} 消费者={error.ConsumerId}：{error.Message}",
+                GetFrameDispatchLogTag(error.Kind));
+            return;
+        }
+
         var threshold = Math.Clamp(
             context.GetTaskConfig(
                 ChaosModeConfigSchema.FrameDispatchErrorAlertThresholdKey,

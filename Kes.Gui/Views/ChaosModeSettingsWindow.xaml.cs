@@ -22,7 +22,15 @@ public partial class ChaosModeSettingsWindow : Window
     }
 
     private void CloseButton_Click(object sender, RoutedEventArgs e)
-        => Close();
+    {
+        // 保存并关闭：只有保存成功才关窗，失败（例如没填方案名）时留在窗口里提示。
+        if (DataContext is ChaosModeSettingsWindowViewModel viewModel && !viewModel.SaveAndClose())
+        {
+            return;
+        }
+
+        Close();
+    }
 
     private void AddAvatarButton_Click(object sender, RoutedEventArgs e)
     {

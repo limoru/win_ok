@@ -1,4 +1,4 @@
-﻿using Automation.Core.Configuration;
+using Automation.Core.Configuration;
 using Automation.Core.Runtime;
 
 namespace Kes.Tasks;
@@ -37,7 +37,9 @@ public sealed class TaskModuleCatalog : ITaskModuleCatalog
         => moduleId switch
         {
             "Diagnostic" => new DiagnosticTask(),
-            "ChaosMode" => new ChaosModeTask(useFrameDispatchBus: true),
+            "ChaosMode" => new ChaosModeTask(
+                useFrameDispatchBus: true,
+                synchronousFrameBus: true),
             _ => throw new ArgumentOutOfRangeException(
                 nameof(moduleId),
                 moduleId,

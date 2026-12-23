@@ -10,6 +10,25 @@ public sealed record FeatureSearchRegion(double Left, double Top, double Right, 
     public static FeatureSearchRegion FullScreen { get; } = new(0, 0, 1, 1);
 }
 
+public readonly record struct FeatureScaleRange(
+    double Minimum,
+    double Maximum,
+    double Step)
+{
+    public void Validate()
+    {
+        if (Minimum <= 0 || Maximum <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(Minimum), "Feature scales must be positive.");
+        }
+
+        if (Step <= 0.001)
+        {
+            throw new ArgumentOutOfRangeException(nameof(Step), "Feature scale step must be greater than 0.001.");
+        }
+    }
+}
+
 /// <summary>
 /// 特征匹配结果。坐标始终使用原图像素坐标。
 /// </summary>
@@ -64,6 +83,14 @@ public interface IFeatureMatcher
         string featureName,
         FeatureSearchRegion? region = null,
         double? threshold = null);
+
+    IReadOnlyList<FeatureBox> Find(
+        BgraFrame frame,
+        string featureName,
+        FeatureSearchRegion? region,
+        double? threshold,
+        FeatureScaleRange scales)
+        => Find(frame, featureName, region, threshold);
 }
 
 /// <summary>
