@@ -1,9 +1,9 @@
-bin/
+﻿bin/
 obj/
 .vs/
 *.user
 *.suo
-diagnostics/
+/diagnostics/
 configs/
 frame-samples/
 TestResults/
