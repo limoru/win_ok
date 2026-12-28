@@ -304,7 +304,7 @@ public sealed class ChaosSnowSeasonTests
     }
 
     [Fact]
-    public async Task SnowMemoryRetriesOncePerCardWhenCountDoesNotChangeThenChoosesRandomCard()
+    public async Task SnowMemoryRetriesOncePerCardWhenCountDoesNotChangeThenEscapesViaMenuAndRandomCard()
     {
         var task = new ChaosModeTask();
         var config = new Dictionary<string, object>
@@ -317,7 +317,8 @@ public sealed class ChaosSnowSeasonTests
 
         // The OCR is identical every frame, so the remaining counter never decreases.
         // Each slot is clicked twice (one retry for a click that may have been lost), then
-        // declared exhausted and the flow falls through to a random pick.
+        // declared exhausted. Python handle_memory_card_select then leaves the run even with an
+        // empty 「选择铭刻的记忆」: first the top-right menu, then a random card closes the popup.
         for (var index = 0; index < 6; index++)
         {
             var input = new RecordingInputSink();
@@ -329,6 +330,14 @@ public sealed class ChaosSnowSeasonTests
 
         Assert.Equal([2, 2, 2], task.RunState.SnowMemoryRefreshAttempts);
         Assert.All(refreshClicks, point => Assert.InRange(point.Y, 0.85, 0.87));
+
+        var menuInput = new RecordingInputSink();
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(ocr, menuInput, config),
+            CancellationToken.None));
+        AssertSnowMemoryEscapeMenuClick(Assert.Single(menuInput.Clicks));
+        Assert.Equal([2, 2, 2], task.RunState.SnowMemoryRefreshAttempts);
+        Assert.True(task.RunState.MemoryEscapePending);
 
         var randomInput = new RecordingInputSink();
         Assert.True(await task.RunOnceAsync(
@@ -373,6 +382,17 @@ public sealed class ChaosSnowSeasonTests
             Assert.InRange(refreshClick.Y, 0.85, 0.87);
         }
 
+        // No third refresh: the slot is treated as exhausted, so the run is left (Python
+        // handle_memory_card_select, also with an empty 「选择铭刻的记忆」): menu first ...
+        var menuInput = new RecordingInputSink();
+        Assert.True(await task.RunOnceAsync(
+            CreateContext(ocr, menuInput, config),
+            CancellationToken.None));
+        AssertSnowMemoryEscapeMenuClick(Assert.Single(menuInput.Clicks));
+        Assert.Equal([2, 0, 0], task.RunState.SnowMemoryRefreshAttempts);
+        Assert.True(task.RunState.MemoryEscapePending);
+
+        // ... then a random card closes the popup.
         var randomInput = new RecordingInputSink();
         Assert.True(await task.RunOnceAsync(
             CreateContext(ocr, randomInput, config),
@@ -535,23 +555,27 @@ public sealed class ChaosSnowSeasonTests
     }
 
     [Fact]
-    public async Task PrecisionMemoryUsesSeparatePriorityThenConfirmsAndCloses()
+    public async Task PrecisionMemoryUsesProcessKeywordThenConfirmsAndCloses()
     {
         var task = new ChaosModeTask();
+        // Python 「加工记忆」默认关闭：开启且有「加工记忆词条」、当前卡未命中时才会点「记忆加工」，
+        // 三选一页面选命中词条的卡 → 确认 → 精密加工 → 关闭。
         var config = new Dictionary<string, object>
         {
             [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason,
-            [ChaosModeConfigSchema.SnowPrecisionMemoryPriorityKey] = new[] { "目标加工记忆" }
+            [ChaosModeConfigSchema.SnowMemoryProcessKey] = true,
+            [ChaosModeConfigSchema.SnowMemoryProcessKeywordsKey] = new[] { "目标加工记忆" }
         };
 
         var processingInput = new RecordingInputSink();
         var processingTask = new ChaosModeTask();
+        var processButton = Line("加工记忆 1", 1120, 805, 180, 34);
         var processingOcr = CreateOcr(
             "加工记忆 1 精密加工记忆 1",
-            Line("加工记忆 1", 1120, 805, 180, 34),
+            processButton,
             Line("精密加工记忆 1", 1120, 850, 240, 34));
         Assert.True(await processingTask.RunOnceAsync(
-            CreateContext(processingOcr, processingInput, config),
+            CreateContext(processingOcr, processingInput, config, frame: CreateFrameWithOrangeButtons(processButton)),
             CancellationToken.None));
         var processingClick = Assert.Single(processingInput.Clicks);
         Assert.InRange(processingClick.X, 0.73, 0.79);
@@ -572,11 +596,12 @@ public sealed class ChaosSnowSeasonTests
         Assert.Equal(SnowSeasonPhase.PrecisionEventSelected, processingTask.RunState.SnowSeasonPhase);
 
         var precisionInput = new RecordingInputSink();
+        var precisionButton = Line("精密加工记忆 1", 720, 820, 260, 38);
         var precisionOcr = CreateOcr(
             "精密加工记忆 1",
-            Line("精密加工记忆 1", 720, 820, 260, 38));
+            precisionButton);
         Assert.True(await processingTask.RunOnceAsync(
-            CreateContext(precisionOcr, precisionInput, config),
+            CreateContext(precisionOcr, precisionInput, config, frame: CreateFrameWithOrangeButtons(precisionButton)),
             CancellationToken.None));
         Assert.Single(precisionInput.Clicks);
         Assert.Equal(SnowSeasonPhase.PrecisionConfirmPending, processingTask.RunState.SnowSeasonPhase);
@@ -608,27 +633,42 @@ public sealed class ChaosSnowSeasonTests
     }
 
     [Fact]
-    public async Task PrecisionMemorySelectsTheConfiguredPosition()
+    public async Task PrecisionMemoryWithoutKeywordsDoesNotProcessNorPickByPosition()
     {
-        // The three 加工记忆 candidates share the same title and differ only by effect numbers,
-        // so the field is positional: 3 = the right-hand card.
-        var task = new ChaosModeTask();
+        // Python handle_precision_memory_process / handle_memory_process：「加工记忆」开启但「加工记忆词条」和
+        // 「选择铭刻的记忆」都为空 → 不做记忆加工。旧方案残留的「选择铭刻的记忆（加工记忆）」= 3（按位置选右边）
+        // 不再起作用。
         var config = new Dictionary<string, object>
         {
             [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason,
-            [ChaosModeConfigSchema.SnowPrecisionMemoryPriorityKey] = "3"
+            [ChaosModeConfigSchema.SnowMemoryProcessKey] = true,
+            ["选择铭刻的记忆（加工记忆）"] = "3"
         };
 
+        // 记忆雕琢页面：两个按钮都可用，也不点「记忆加工」，直接点「精密加工记忆」。
+        var task = new ChaosModeTask();
         var processingInput = new RecordingInputSink();
+        var processButton = Line("加工记忆 1", 1120, 805, 180, 34);
+        var precisionButton = Line("精密加工记忆 1", 1120, 850, 240, 34);
         var processingOcr = CreateOcr(
             "加工记忆 1 精密加工记忆 1",
-            Line("加工记忆 1", 1120, 805, 180, 34),
-            Line("精密加工记忆 1", 1120, 850, 240, 34));
+            processButton,
+            precisionButton);
         Assert.True(await task.RunOnceAsync(
-            CreateContext(processingOcr, processingInput, config),
+            CreateContext(
+                processingOcr,
+                processingInput,
+                config,
+                frame: CreateFrameWithOrangeButtons(processButton, precisionButton)),
             CancellationToken.None));
-        Assert.Equal(SnowSeasonPhase.PrecisionCardChoice, task.RunState.SnowSeasonPhase);
+        var precisionClick = Assert.Single(processingInput.Clicks);
+        Assert.InRange(precisionClick.Y, 0.94, 0.98);
+        Assert.Equal(SnowSeasonPhase.PrecisionConfirmPending, task.RunState.SnowSeasonPhase);
+        Assert.False(task.RunState.MemoryProcessDone);
 
+        // 加工记忆三选一页面（例如手动点进来）：不按位置选右边那张，点跳过 (0.762, 0.935)。
+        var pickerTask = new ChaosModeTask();
+        pickerTask.RunState.SnowSeasonPhase = SnowSeasonPhase.PrecisionCardChoice;
         var selectionInput = new RecordingInputSink();
         var selectionOcr = CreateOcr(
             "选择铭刻的记忆（加工记忆） 记忆：丧失 记忆：丧失 记忆：丧失",
@@ -636,13 +676,14 @@ public sealed class ChaosSnowSeasonTests
             Line("记忆：丧失", 170, 360, 220, 38),
             Line("记忆：丧失", 570, 360, 200, 38),
             Line("记忆：丧失", 970, 360, 200, 38));
-        Assert.True(await task.RunOnceAsync(
+        Assert.True(await pickerTask.RunOnceAsync(
             CreateContext(selectionOcr, selectionInput, config),
             CancellationToken.None));
 
-        var click = Assert.Single(selectionInput.Clicks);
-        Assert.InRange(click.X, 0.66, 0.68);
-        Assert.InRange(click.Y, 0.40, 0.44);
+        var skipClick = Assert.Single(selectionInput.Clicks);
+        Assert.InRange(skipClick.X, 0.758, 0.766);
+        Assert.InRange(skipClick.Y, 0.931, 0.939);
+        Assert.Equal(SnowSeasonPhase.None, pickerTask.RunState.SnowSeasonPhase);
     }
 
     [Fact]
@@ -650,21 +691,26 @@ public sealed class ChaosSnowSeasonTests
     {
         // After the card is picked the overview page still shows the (now used) 加工记忆
         // button; the next action must be 精密加工记忆 so the round advances.
+        // 「已经加工过」现在按 Python 的 memory_process_done 判断（本节点进过加工记忆页面就记下）。
         var task = new ChaosModeTask();
         task.RunState.SnowSeasonPhase = SnowSeasonPhase.PrecisionEventSelected;
+        task.RunState.MemoryProcessDone = true;
         var config = new Dictionary<string, object>
         {
             [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason,
-            [ChaosModeConfigSchema.SnowPrecisionMemoryPriorityKey] = "1"
+            [ChaosModeConfigSchema.SnowMemoryProcessKey] = true,
+            [ChaosModeConfigSchema.SnowMemoryProcessKeywordsKey] = new[] { "不存在的词条" }
         };
         var input = new RecordingInputSink();
+        var processButton = Line("加工记忆 1", 1120, 805, 180, 34);
+        var precisionButton = Line("精密加工记忆 1", 1120, 850, 240, 34);
         var ocr = CreateOcr(
             "加工记忆 1 精密加工记忆 1",
-            Line("加工记忆 1", 1120, 805, 180, 34),
-            Line("精密加工记忆 1", 1120, 850, 240, 34));
+            processButton,
+            precisionButton);
 
         Assert.True(await task.RunOnceAsync(
-            CreateContext(ocr, input, config),
+            CreateContext(ocr, input, config, frame: CreateFrameWithOrangeButtons(processButton, precisionButton)),
             CancellationToken.None));
 
         var click = Assert.Single(input.Clicks);
@@ -678,18 +724,21 @@ public sealed class ChaosSnowSeasonTests
         // Regression: attaching the task while the 加工记忆 picker is already open used to fall
         // through to the generic "confirm" route, which clicked the disabled 确认 forever.
         var task = new ChaosModeTask();
+        // 中间这张卡的描述命中「加工记忆词条」（Python 按 卡名 +「：:」+ 描述 匹配），所以选中间这张。
         var config = new Dictionary<string, object>
         {
             [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason,
-            [ChaosModeConfigSchema.SnowPrecisionMemoryPriorityKey] = "2"
+            [ChaosModeConfigSchema.SnowMemoryProcessKey] = true,
+            [ChaosModeConfigSchema.SnowMemoryProcessKeywordsKey] = new[] { "全体攻击" }
         };
         var input = new RecordingInputSink();
         var ocr = CreateOcr(
-            "加工记忆 查看原件 记忆：丧失 记忆：丧失 记忆：丧失 确认 免费",
+            "加工记忆 查看原件 记忆：丧失 记忆：丧失 全体攻击力提升 记忆：丧失 确认 免费",
             Line("加工记忆", 742, 127, 137, 41),
             Line("查看原件", 1398, 131, 106, 35),
             Line("记忆：丧失", 315, 263, 172, 45),
             Line("记忆：丧失", 716, 263, 173, 49),
+            Line("全体攻击力提升", 700, 330, 200, 36),
             Line("记忆：丧失", 1121, 263, 170, 45),
             Line("确认", 1303, 849, 62, 37),
             Line("免费", 1498, 849, 59, 37));
@@ -712,8 +761,7 @@ public sealed class ChaosSnowSeasonTests
         task.RunState.SnowSeasonPhase = SnowSeasonPhase.PrecisionEventSelected;
         var config = new Dictionary<string, object>
         {
-            [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason,
-            [ChaosModeConfigSchema.SnowPrecisionMemoryPriorityKey] = "2"
+            [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.SnowboundPromiseSeason
         };
         var input = new RecordingInputSink();
         var ocr = CreateOcr(
@@ -1053,12 +1101,13 @@ public sealed class ChaosSnowSeasonTests
         OcrFrameResult ocr,
         IInputSink input,
         IReadOnlyDictionary<string, object>? config,
-        IFeatureMatcher? matcher = null)
+        IFeatureMatcher? matcher = null,
+        BgraFrame? frame = null)
         => new(
             "snow-season-test",
             UiProfile.WindowsPc,
             TargetCapabilities.BackgroundCapture | TargetCapabilities.BackgroundInput,
-            new StaticFrameSource(new TestBgraFrameLease(CreateFrame())),
+            new StaticFrameSource(new TestBgraFrameLease(frame ?? CreateFrame())),
             input,
             taskConfig: config,
             ocr: new StaticOcrProvider(ocr),
@@ -1067,6 +1116,38 @@ public sealed class ChaosSnowSeasonTests
 
     private static BgraFrame CreateFrame(int width = 1600, int height = 900)
         => new(width, height, new byte[width * height * 4]);
+
+    /// <summary>
+    /// Black frame with the given OCR boxes painted orange: Python _precision_button_active treats a
+    /// 记忆加工 / 精密加工记忆 button as usable only when red − blue &gt; 30 around its text.
+    /// </summary>
+    private static BgraFrame CreateFrameWithOrangeButtons(params OcrTextLine[] buttons)
+    {
+        var frame = CreateFrame();
+        foreach (var button in buttons)
+        {
+            for (var row = button.Region.Y; row < button.Region.Y + button.Region.Height; row++)
+            {
+                for (var column = button.Region.X; column < button.Region.X + button.Region.Width; column++)
+                {
+                    var offset = (row * frame.Stride) + (column * 4);
+                    frame.Pixels[offset] = 40;
+                    frame.Pixels[offset + 1] = 140;
+                    frame.Pixels[offset + 2] = 230;
+                    frame.Pixels[offset + 3] = 255;
+                }
+            }
+        }
+
+        return frame;
+    }
+
+    /// <summary>Python handle_memory_card_select e4 (utils_chaos.py:302)：右上角菜单 (0.959, 0.053)。</summary>
+    private static void AssertSnowMemoryEscapeMenuClick(RelativePoint click)
+    {
+        Assert.InRange(click.X, 0.955, 0.963);
+        Assert.InRange(click.Y, 0.049, 0.057);
+    }
 
     private sealed class StaticFrameSource(FrameLease frame) : IFrameSource
     {

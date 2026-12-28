@@ -5,9 +5,9 @@ namespace Automation.Core.Tests;
 
 /// <summary>
 /// The shop's card-removal price rises by 40 per removal inside a run (80, 120, 160, ...).
-/// OCR misses that number occasionally, which used to abandon every removal in the visit, so the
-/// shop now estimates it — from the last price actually read from the game when available,
-/// otherwise from the run's removal count.
+/// When OCR misses that number the shop skips the removal like Python does; the estimate (from the
+/// last price actually read from the game when available, otherwise from the run's removal count)
+/// is only written to the log.
 /// </summary>
 public sealed class ShopRemovalCostTests
 {
@@ -35,14 +35,16 @@ public sealed class ShopRemovalCostTests
             ChaosModeTask.EstimateShopRemovalCost(removedInShop, lastCost));
     }
 
+    // F1a: the removal cost now follows Python _try_remove_shop_card (utils.py:5378): the text at
+    // (0.724, 0.319) must be all digits (str.isdigit). The old lenient ParseRemovalCost is gone.
     [Theory]
     [InlineData("80", 80)]
-    [InlineData(" 120 ", 120)]
-    [InlineData("1 6 0", 160)]
-    [InlineData("80信用点", 80)]
+    [InlineData("120", 120)]
+    [InlineData("９", 9)]
+    [InlineData("１２０", 120)]
     public void ParsesCostText(string text, int expected)
     {
-        Assert.Equal(expected, ChaosModeTask.ParseRemovalCost(text));
+        Assert.Equal(expected, ChaosShopLogic.ParseAllDigits(text));
     }
 
     [Theory]
@@ -50,10 +52,12 @@ public sealed class ShopRemovalCostTests
     [InlineData("")]
     [InlineData("  ")]
     [InlineData("免费")]
-    [InlineData("9")]        // single digit is more likely a misread than a real price
-    [InlineData("12345")]    // too long to be a removal price
+    [InlineData(" 120 ")]
+    [InlineData("1 6 0")]
+    [InlineData("80信用点")]
+    [InlineData("99999999999")]
     public void RejectsUnreadableCostText(string? text)
     {
-        Assert.Null(ChaosModeTask.ParseRemovalCost(text));
+        Assert.Null(ChaosShopLogic.ParseAllDigits(text));
     }
 }

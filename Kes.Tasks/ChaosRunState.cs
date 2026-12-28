@@ -17,7 +17,7 @@ public readonly record struct VaultInteriorEventIconPoint(int X, int Y);
 /// 自动卡厄思模式的单局运行状态，对应 Python 版 <c>ChaosMode.node_status</c>。
 /// 每个窗口/会话一个实例，随 <see cref="ChaosModeTask"/> 存活，跨帧保留。
 /// </summary>
-public sealed class ChaosRunState
+public sealed partial class ChaosRunState
 {
     public BattleEventFlow BattleEvent { get; } = new();
     public bool Shop { get; set; }
@@ -92,11 +92,6 @@ public sealed class ChaosRunState
 
     /// <summary>Paid shop refreshes spent on the current shop visit.</summary>
     public int ShopPaidRefreshCount { get; set; }
-
-    /// <summary>点击刷新时看到的商品列表签名；刷新后签名不变就说明刷新用完了。</summary>
-    public string ShopRefreshSignature { get; set; } = string.Empty;
-
-    public long ShopRefreshFrameSequence { get; set; }
 
     /// <summary>刚进入的节点在地图上带商店标记：进页后要先进商店，再考虑休息。</summary>
     public bool NodeHasShop { get; set; }
@@ -420,6 +415,8 @@ public sealed class ChaosRunState
     /// </summary>
     public void ResetLayer()
     {
+        // Python reset_layer_status 不碰 task._shop_* 货架记录（utils.py:6287）。
+        var keepShopShelf = CaptureShopShelfState();
         var keepPassFinalBoss = PassFinalBossCount;
         var keepTotalRounds = TotalRounds;
         var keepSuccessRounds = SuccessRounds;
@@ -431,12 +428,29 @@ public sealed class ChaosRunState
         var keepLastShopRemovalCost = LastShopRemovalCost;
         var keepNeutralCards = NeutralCardCount;
         var keepPendingRemovedCardCount = PendingRemovedCardCount;
+        // 批次 R：按卡名记的删卡次数与 RemovedCardCount 一样跨层保留；待确认的卡名与 PendingRemovedCardCount 一起保留。
+        var keepCardRemoval = CaptureCardRemovalState();
         var keepMeditationCards = new Dictionary<string, bool>(MeditationCards, StringComparer.Ordinal);
         var keepEquipmentNames = EquipmentNames;
         var keepEquipmentDescriptions = EquipmentDescriptions;
         var keepEquipmentQualities = EquipmentQualities;
+        // Python reset_layer_status 不碰 task 上的临时标记（_season_observe_*、_pending_shop_removal）。
+        var keepProgress = CaptureLayerPersistentProgress();
+        var keepForceRecognitionRefresh = ForceRecognitionRefresh;
+        var keepChaosEquipmentEscape = ChaosEquipmentEscape;
+        var keepMemberDeckCards = MemberDeckCards;
+        // Python reset_layer_status 保留 memory_escape_pending，且不清 _memory_escape_tried_esc。
+        var keepMemoryEscapePending = MemoryEscapePending;
+        var keepMemoryEscapeTriedEsc = MemoryEscapeTriedEsc;
+        var keepMemoryEscapeCommandDispatched = MemoryEscapeCommandDispatched;
 
+        var keepSpecialMarkerClickedAt = SpecialMarkerClickedAt;
         ResetAll();
+        SpecialMarkerClickedAt = keepSpecialMarkerClickedAt;
+
+        RestoreLayerPersistentProgress(keepProgress);
+        // C# 专有的取帧标记：重置往往紧跟在点击之后（结算），点击刚要求下一帧重新识别，不能清掉。
+        ForceRecognitionRefresh = keepForceRecognitionRefresh;
 
         PassFinalBossCount = keepPassFinalBoss;
         TotalRounds = keepTotalRounds;
@@ -449,10 +463,18 @@ public sealed class ChaosRunState
         LastShopRemovalCost = keepLastShopRemovalCost;
         NeutralCardCount = keepNeutralCards;
         PendingRemovedCardCount = keepPendingRemovedCardCount;
+        RestoreCardRemovalState(keepCardRemoval);
         MeditationCards = keepMeditationCards;
         EquipmentNames = keepEquipmentNames;
         EquipmentDescriptions = keepEquipmentDescriptions;
         EquipmentQualities = keepEquipmentQualities;
+        ChaosEquipmentEscape = keepChaosEquipmentEscape;
+        RestoreShopShelfState(keepShopShelf);
+        // Python reset_layer_status 不碰 member_status：卡组记录跨层保留。
+        MemberDeckCards = keepMemberDeckCards;
+        MemoryEscapePending = keepMemoryEscapePending;
+        MemoryEscapeTriedEsc = keepMemoryEscapeTriedEsc;
+        MemoryEscapeCommandDispatched = keepMemoryEscapeCommandDispatched;
     }
 
     public void BeginShopEntryTransition(DateTimeOffset startedAt)
@@ -486,12 +508,17 @@ public sealed class ChaosRunState
         var keepTotalRounds = TotalRounds;
         var keepSuccessRounds = SuccessRounds;
         var keepSaveTargetMember = SaveTargetMember;
+        var keepForceRecognitionRefresh = ForceRecognitionRefresh;
+        var keepSpecialMarkerClickedAt = SpecialMarkerClickedAt;
 
         ResetAll();
 
         TotalRounds = keepTotalRounds;
         SuccessRounds = keepSuccessRounds;
         SaveTargetMember = keepSaveTargetMember;
+        // C# 专有的取帧标记：「进入」点击之后紧接着重置，点击刚要求下一帧重新识别，不能清掉。
+        ForceRecognitionRefresh = keepForceRecognitionRefresh;
+        SpecialMarkerClickedAt = keepSpecialMarkerClickedAt;
     }
 
     private void ResetAll()
@@ -502,6 +529,7 @@ public sealed class ChaosRunState
         ShopRestNodeStateInitialized = false;
         CompleteShopEntryTransition();
         FlashOrRest = false;
+        ResetRouteRestState();
         AwaitingRestConfirmation = false;
         RestConfirmationStartedAt = default;
         SnowRestActivityFlashProbeFrames = 0;
@@ -516,10 +544,13 @@ public sealed class ChaosRunState
         NodeType = string.Empty;
         PendingEventOptionKey = string.Empty;
         PendingEventOptionAttempts = 0;
+        ResetEventState();
         ResetVaultFlow();
         IsEscaped = false;
         SaveTargetMember = false;
         TargetMaskCardPosition = -1;
+        // 面具刻印 / 面具卡牌的跨帧过程状态（ChaosRunState.Mask.cs），Python 没有对应键，换层、新一局都清。
+        ResetMaskState();
         GetSpecificFlash = false;
         RemovedCardCount = 0;
         ShopRemovedCardCount = 0;
@@ -536,11 +567,16 @@ public sealed class ChaosRunState
         ValidationCardPromptDontShowClicked = false;
         ValidationCardPromptConfirmedAt = null;
         PendingShopRemoval = false;
+        // Python reset_all_status / reset_mission_status 清 _shop_inspected_items、_shop_page_sig（utils.py:6259、6283）；
+        // 签名清空后下一次看货架必然整套重置，所以点开次数和待记录商品一起清，行为相同。
+        ResetShopShelfState();
         PendingRemovedCardCount = 0;
+        ResetCardRemovalState();
         PendingCardSelectionConfirm = false;
         CardSelectionClickFrameSequence = 0;
         ResetCardSelectionSearch();
         ResetSnowSeasonState();
+        ResetSnowMemoryFlags();
         ConsecutiveStaleClickBlocks = 0;
         CopyMemberAttemptIndex = 0;
         CopyMemberSelectionConfirmed = false;
@@ -565,11 +601,17 @@ public sealed class ChaosRunState
         EquipmentInstallConfirmAttempts = 0;
         BossEquipmentRewardAwaitingAllocation = false;
         PauseRequestedBossLayer = -1;
+        ResetProgressState();
         _recognitionMissCounts.Clear();
         MeditationCards.Clear();
         EquipmentNames = ["", "", ""];
         EquipmentDescriptions = ["", "", ""];
         EquipmentQualities = ["", "", ""];
+        ResetEquipmentRules();
+        // Python reset_layer_status / reset_mission_status 都不保留刻印相关的 node_status 键。
+        ResetEngravingState();
+        ResetCardFlowState();
+        ResetImmortalHypothesisState();
     }
 }
 

@@ -24,18 +24,26 @@ public partial class DeveloperPreviewWindow : Window
     private bool _isSelecting;
     private bool _closed;
 
+    // The picture shown in the window. It starts as the main window's capture but can be replaced
+    // by an image file, a decision snapshot or a saved annotation folder (see the Annotations partial).
+    private BitmapSource? _image;
+    private BgraFrame? _frame;
+
     public DeveloperPreviewWindow(MainWindowViewModel viewModel)
     {
         _viewModel = viewModel;
         InitializeComponent();
         DataContext = viewModel;
         Loaded += OnLoaded;
+        Closing += OnWindowClosing;
         Closed += OnClosed;
         viewModel.PropertyChanged += OnViewModelPropertyChanged;
+        InitializeAnnotations();
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
+        LoadInitialCapture();
         UpdateImageLayout();
         ResizeWindowToContent();
         await InitializeOcrAsync();
@@ -47,6 +55,7 @@ public partial class DeveloperPreviewWindow : Window
         _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
         _ocrEngine?.Dispose();
         Loaded -= OnLoaded;
+        Closing -= OnWindowClosing;
         Closed -= OnClosed;
     }
 
@@ -55,23 +64,23 @@ public partial class DeveloperPreviewWindow : Window
         if (e.PropertyName is nameof(MainWindowViewModel.DeveloperPreviewImage)
             or nameof(MainWindowViewModel.DeveloperFrameData))
         {
-            UpdateImageLayout();
-            ResizeWindowToContent();
-            ClearSelection();
+            OnCaptureChanged();
         }
     }
 
     private void UpdateImageLayout()
     {
-        if (_viewModel.DeveloperPreviewImage is not BitmapSource image
+        if (_image is not BitmapSource image
             || image.PixelWidth <= 0
             || image.PixelHeight <= 0)
         {
             LargePreviewSurface.Width = 0;
             LargePreviewSurface.Height = 0;
+            EmptyImageHintText.Visibility = Visibility.Visible;
             return;
         }
 
+        EmptyImageHintText.Visibility = Visibility.Collapsed;
         var layoutWidth = image.PixelWidth;
         var layoutHeight = image.PixelHeight;
 
@@ -82,16 +91,20 @@ public partial class DeveloperPreviewWindow : Window
         LargeOverlayCanvas.Width = layoutWidth;
         MatchCandidatesCanvas.Width = layoutWidth;
         OcrBoxCanvas.Width = layoutWidth;
+        SnapshotOverlayImage.Width = layoutWidth;
+        AnnotationOverlayImage.Width = layoutWidth;
         LargeOverlayCanvas.Height = layoutHeight;
         MatchCandidatesCanvas.Height = layoutHeight;
         OcrBoxCanvas.Height = layoutHeight;
+        SnapshotOverlayImage.Height = layoutHeight;
+        AnnotationOverlayImage.Height = layoutHeight;
         LargePreviewSurface.Width = layoutWidth;
         LargePreviewSurface.Height = layoutHeight;
     }
 
     private void ResizeWindowToContent()
     {
-        if (_viewModel.DeveloperPreviewImage is not BitmapSource image
+        if (_image is not BitmapSource image
             || image.PixelWidth <= 0
             || image.PixelHeight <= 0)
         {
@@ -99,7 +112,8 @@ public partial class DeveloperPreviewWindow : Window
         }
 
         var workArea = SystemParameters.WorkArea;
-        Width = Math.Min(image.PixelWidth + 400, workArea.Width * 0.97);
+        // Sidebar is 360 px wide; the rest covers the scroll viewer padding and scroll bar.
+        Width = Math.Min(image.PixelWidth + 430, workArea.Width * 0.97);
         Height = Math.Min(image.PixelHeight + 170, workArea.Height * 0.94);
         Left = Math.Max(workArea.Left, workArea.Left + ((workArea.Width - Width) / 2));
         Top = Math.Max(workArea.Top, workArea.Top + ((workArea.Height - Height) / 2));
@@ -127,11 +141,17 @@ public partial class DeveloperPreviewWindow : Window
     private void PreviewSurface_MouseMove(object sender, MouseEventArgs e)
     {
         var position = e.GetPosition(LargePreviewSurface);
-        _viewModel.UpdateDeveloperPointer(
-            position.X,
-            position.Y,
-            LargePreviewSurface.ActualWidth,
-            LargePreviewSurface.ActualHeight);
+        if (IsCaptureSource)
+        {
+            // Keeps the main window's coordinate card in sync, as before.
+            _viewModel.UpdateDeveloperPointer(
+                position.X,
+                position.Y,
+                LargePreviewSurface.ActualWidth,
+                LargePreviewSurface.ActualHeight);
+        }
+
+        UpdatePointerReadout(position);
 
         CursorVerticalLine.X1 = position.X;
         CursorVerticalLine.X2 = position.X;
@@ -150,18 +170,35 @@ public partial class DeveloperPreviewWindow : Window
             SetSelection(NormalizeSelection(_selectionStart, ClampPoint(position)));
             e.Handled = true;
         }
+        else if (_isPlacingPoint)
+        {
+            SetPendingPoint(position);
+            e.Handled = true;
+        }
     }
 
     private void PreviewSurface_MouseLeave(object sender, MouseEventArgs e)
     {
         HideCursorLines();
-        _viewModel.ClearDeveloperPointer();
+        PointerPixelText.Text = "--";
+        PointerRelativeText.Text = "--";
+        if (IsCaptureSource)
+        {
+            _viewModel.ClearDeveloperPointer();
+        }
     }
 
     private void PreviewSurface_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (!HasImage())
         {
+            return;
+        }
+
+        if (_tool == AnnotationTool.Point)
+        {
+            BeginPointPlacement(e.GetPosition(LargePreviewSurface));
+            e.Handled = true;
             return;
         }
 
@@ -175,6 +212,13 @@ public partial class DeveloperPreviewWindow : Window
 
     private void PreviewSurface_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
+        if (_isPlacingPoint)
+        {
+            EndPointPlacement(e.GetPosition(LargePreviewSurface));
+            e.Handled = true;
+            return;
+        }
+
         if (!_isSelecting)
         {
             return;
@@ -192,6 +236,7 @@ public partial class DeveloperPreviewWindow : Window
         {
             SetSelection(selection);
             UpdateCropPreview();
+            FocusAnnotationDraft();
         }
 
         e.Handled = true;
@@ -200,13 +245,14 @@ public partial class DeveloperPreviewWindow : Window
     private void PreviewSurface_MouseRightButtonDown(object sender, MouseButtonEventArgs e)
     {
         ClearSelection();
+        ClearPendingPoint();
         e.Handled = true;
     }
 
     private void SaveCropButton_Click(object sender, RoutedEventArgs e)
     {
         if (!TryGetSelection(out var pixelRect)
-            || _viewModel.DeveloperPreviewImage is not BitmapSource image)
+            || _image is not BitmapSource image)
         {
             OcrStatusText.Text = "请先在图片上框选要裁切的区域。";
             return;
@@ -321,6 +367,12 @@ public partial class DeveloperPreviewWindow : Window
 
     private void Window_KeyDown(object sender, KeyEventArgs e)
     {
+        if (HandleAnnotationShortcut(e))
+        {
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key != Key.Escape)
         {
             return;
@@ -331,6 +383,15 @@ public partial class DeveloperPreviewWindow : Window
             _isSelecting = false;
             LargePreviewSurface.ReleaseMouseCapture();
             ClearSelection();
+            e.Handled = true;
+            return;
+        }
+
+        // Esc first cancels a finished-but-not-added selection or point; only then closes the window
+        // (closing asks before discarding unsaved annotations).
+        if (CancelAnnotationDraft())
+        {
+            e.Handled = true;
             return;
         }
 
@@ -343,13 +404,13 @@ public partial class DeveloperPreviewWindow : Window
     }
 
     private bool HasImage()
-        => _viewModel.DeveloperPreviewImage is BitmapSource image
+        => _image is BitmapSource image
             && image.PixelWidth > 0
             && image.PixelHeight > 0;
 
     private bool TryGetSourceFrame(out BgraFrame frame)
     {
-        frame = _viewModel.DeveloperFrameData!;
+        frame = _frame!;
         return frame is not null;
     }
 
@@ -376,6 +437,7 @@ public partial class DeveloperPreviewWindow : Window
         {
             SelectionRectangle.Visibility = Visibility.Collapsed;
             SelectionInfoText.Text = "未选择区域";
+            UpdateAnnotationDraftInfo();
             return;
         }
 
@@ -385,6 +447,7 @@ public partial class DeveloperPreviewWindow : Window
         SelectionRectangle.Height = selection.Height;
         SelectionRectangle.Visibility = Visibility.Visible;
         SelectionInfoText.Text = $"x={Math.Round(selection.Left)}, y={Math.Round(selection.Top)}, w={Math.Round(selection.Width)}, h={Math.Round(selection.Height)}";
+        UpdateAnnotationDraftInfo();
     }
 
     private void ClearSelection()
@@ -397,12 +460,13 @@ public partial class DeveloperPreviewWindow : Window
         OcrBoxCanvas.Children.Clear();
         CropPreviewImage.Source = null;
         SelectionInfoText.Text = "未选择区域";
+        UpdateAnnotationDraftInfo();
     }
 
     private void UpdateCropPreview()
     {
         if (!TryGetSelection(out var pixelRect)
-            || _viewModel.DeveloperPreviewImage is not BitmapSource image)
+            || _image is not BitmapSource image)
         {
             CropPreviewImage.Source = null;
             return;

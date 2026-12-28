@@ -32,6 +32,7 @@ public sealed class ChaosModeSettingsWindowViewModel : ObservableObject
 
         SaveProfileCommand = new RelayCommand(SaveProfile);
         DeleteProfileCommand = new RelayCommand(DeleteProfile, () => HasSelectedProfile);
+        NewProfileCommand = new RelayCommand(NewProfile);
         RemoveAvatarCommand = new RelayCommand(RemoveAvatar, parameter => parameter is TargetMemberAvatarPreviewViewModel);
         RefreshAvatarPreviews();
     }
@@ -42,6 +43,7 @@ public sealed class ChaosModeSettingsWindowViewModel : ObservableObject
     public ObservableCollection<TargetMemberAvatarPreviewViewModel> AvatarPreviews { get; } = [];
     public RelayCommand SaveProfileCommand { get; }
     public RelayCommand DeleteProfileCommand { get; }
+    public RelayCommand NewProfileCommand { get; }
     public RelayCommand RemoveAvatarCommand { get; }
 
     public TaskConfigProfile? SelectedProfile
@@ -198,6 +200,38 @@ public sealed class ChaosModeSettingsWindowViewModel : ObservableObject
         catch (Exception exception)
         {
             SaveStatusText = $"删除失败：{exception.Message}";
+        }
+    }
+
+    /// <summary>
+    /// 新建一个空白方案：解除当前选中、把所有配置项恢复成默认值、给一个不重名的名字。
+    /// 不立即写入存储——用户改完后点「保存方案」才会生成新的方案。
+    /// </summary>
+    private void NewProfile()
+    {
+        SelectedProfile = null;
+        var defaults = new ChaosModeSettingsViewModel();
+        Settings.LoadSnapshot(defaults.Snapshot);
+        ProfileName = NextNewProfileName();
+        SaveStatusText = $"已新建空白方案「{ProfileName}」（默认值）。修改后点击「保存方案」另存为新方案。";
+        RefreshAvatarPreviews();
+    }
+
+    private string NextNewProfileName()
+    {
+        const string baseName = "新方案";
+        if (!Profiles.Any(profile => string.Equals(profile.Name, baseName, StringComparison.OrdinalIgnoreCase)))
+        {
+            return baseName;
+        }
+
+        for (var index = 2; ; index++)
+        {
+            var name = $"{baseName} {index}";
+            if (!Profiles.Any(profile => string.Equals(profile.Name, name, StringComparison.OrdinalIgnoreCase)))
+            {
+                return name;
+            }
         }
     }
 

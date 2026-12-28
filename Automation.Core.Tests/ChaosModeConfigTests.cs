@@ -135,25 +135,24 @@ public sealed class ChaosModeConfigTests
 
         var group = ChaosModeConfigSchema.Instance.Groups.Single(group =>
             group.DisplayName == ChaosModeConfigSchema.SnowboundPromiseGroupName);
+        // 批次 E：加入 Python 的「加工记忆」「加工记忆词条」（ChaosMode.py:89-90）。
+        // 「选择铭刻的记忆（加工记忆）」（按位置选加工记忆，C# 扩展）已删除：没有词条时按 Python 不做记忆加工。
         Assert.Equal(
             [
                 ChaosModeConfigSchema.SnowMemoryPriorityKey,
-                ChaosModeConfigSchema.SnowPrecisionMemoryPriorityKey,
+                ChaosModeConfigSchema.SnowMemoryProcessKey,
+                ChaosModeConfigSchema.SnowMemoryProcessKeywordsKey,
                 "约定优先级"
             ],
             group.Options.Select(option => option.Key));
+        Assert.DoesNotContain(
+            ChaosModeConfigSchema.Instance.Options,
+            option => option.Key == "选择铭刻的记忆（加工记忆）");
 
         var memory = group.Options.Single(option =>
             option.Key == ChaosModeConfigSchema.SnowMemoryPriorityKey);
         Assert.Equal(TaskConfigValueKind.StringList, memory.Kind);
         Assert.Empty((IReadOnlyList<string>)memory.DefaultValue);
-
-        // 加工记忆 selection is positional: 1/2/3 = left/middle/right.
-        var precision = group.Options.Single(option =>
-            option.Key == ChaosModeConfigSchema.SnowPrecisionMemoryPriorityKey);
-        Assert.Equal(TaskConfigValueKind.Choice, precision.Kind);
-        Assert.Equal(["1", "2", "3"], precision.Choices);
-        Assert.Equal("1", precision.DefaultValue);
     }
 
 }

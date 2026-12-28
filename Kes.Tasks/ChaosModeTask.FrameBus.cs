@@ -105,6 +105,109 @@ public sealed partial class ChaosModeTask
            && screenChange < FrameReuseMaeThreshold
            && consecutiveReuses < RecognitionReuseFrameLimit;
 
+    /// <summary>稳定模式下，点击后主动抓帧拿不到合格新帧时最多重拍几次。</summary>
+    private const int StableCaptureAttempts = 3;
+
+    private bool _stableModeLogged;
+
+    /// <summary>
+    /// 稳定模式：每帧整屏识别，并且输入之后先等待、再用之后才开始拍的新帧。
+    /// 生产环境的上下文带 schema，配置里没有这一项时取 schema 默认值（开启）。
+    /// 测试替身不带 schema，兜底值 false 让针对提速路径的已有测试保持原样；
+    /// 测试稳定模式时显式传入配置。
+    /// </summary>
+    internal static bool IsStableMode(TaskContext context)
+        => context.GetTaskConfig(ChaosModeConfigSchema.StableModeKey, false);
+
+    internal static TimeSpan GetStableSettleDelay(TaskContext context)
+    {
+        var milliseconds = context.GetTaskConfig(
+            ChaosModeConfigSchema.StableSettleDelayKey,
+            ChaosModeConfigSchema.StableSettleDelayDefaultMs);
+        return TimeSpan.FromMilliseconds(Math.Clamp(milliseconds, 200, 3000));
+    }
+
+    /// <summary>
+    /// 稳定模式下可以用来做决策的帧：比上一张决策帧新，并且是在"最后一次输入 + 等待时间"
+    /// 之后才开始拍的。抓帧时间戳打在开始抓帧时，所以输入之前就开始、输入之后才完成的那次
+    /// 抓帧会被这里拒绝。
+    /// </summary>
+    internal static bool IsStableFrame(FrameLease lease, long afterSequence, DateTimeOffset notBefore)
+        => lease.Sequence > afterSequence && lease.CapturedAt >= notBefore;
+
+    /// <summary>
+    /// 稳定模式取帧：先等到"最后一次输入 + 等待时间"，再主动抓帧；抓到的帧不合格就丢掉重拍。
+    /// 帧源不支持主动抓帧时，改为等待后台抓帧循环产出合格的新帧，超时抛
+    /// <see cref="TimeoutException"/>，由调用方跳过这一轮（不会退回去用旧帧）。
+    /// </summary>
+    private async ValueTask<FrameLease> AcquireStableFrameAsync(
+        TaskContext context,
+        CancellationToken cancellationToken)
+    {
+        var lastInput = context.LastInputCompletedAt;
+        var notBefore = lastInput == DateTimeOffset.MinValue
+            ? DateTimeOffset.MinValue
+            : lastInput + GetStableSettleDelay(context);
+        // Task.Delay 按系统计时器精度唤醒，可能比 DateTimeOffset.Now 早几毫秒；循环到确实过了
+        // 等待结束时间再抓帧，否则这次抓帧会因为"开始得太早"被拒绝，白白多抓一帧。
+        while (true)
+        {
+            var wait = notBefore - DateTimeOffset.Now;
+            if (wait <= TimeSpan.Zero)
+            {
+                break;
+            }
+
+            await context
+                .SleepAsync(wait < TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : wait, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        var afterSequence = Volatile.Read(ref _lastSequence);
+        for (var attempt = 0; attempt < StableCaptureAttempts; attempt++)
+        {
+            var captured = await context
+                .CaptureFrameNowAsync(FrameNowTimeout, cancellationToken)
+                .ConfigureAwait(false);
+            if (captured is null)
+            {
+                break;
+            }
+
+            if (IsStableFrame(captured, afterSequence, notBefore))
+            {
+                return captured;
+            }
+
+            context.LogDebug(
+                $"[stable] 帧 #{captured.Sequence} 开始拍摄于 {captured.CapturedAt:HH:mm:ss.fff}，"
+                + $"早于点击后等待结束 {notBefore:HH:mm:ss.fff} 或不比上一帧新，丢弃重拍。");
+            captured.Dispose();
+        }
+
+        var deadline = DateTimeOffset.UtcNow + FrameBusWaitTimeout;
+        var cursor = afterSequence;
+        while (true)
+        {
+            var remaining = deadline - DateTimeOffset.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+            {
+                throw new TimeoutException("稳定模式：等待点击后的新画面超时。");
+            }
+
+            var queued = await context
+                .GetNextFrameAsync(cursor, remaining, cancellationToken)
+                .ConfigureAwait(false);
+            if (IsStableFrame(queued, afterSequence, notBefore))
+            {
+                return queued;
+            }
+
+            cursor = Math.Max(cursor, queued.Sequence);
+            queued.Dispose();
+        }
+    }
+
     /// <summary>
     /// Highest frame sequence that reached a consumer but was withheld by the action
     /// boundary. Tests and diagnostics use this instead of parsing log text.
@@ -121,6 +224,15 @@ public sealed partial class ChaosModeTask
         FrameLease? frameLease = null;
         var ownershipTransferred = false;
         var frameSource = "wait";
+        var stableMode = IsStableMode(context);
+        if (stableMode && !_stableModeLogged)
+        {
+            _stableModeLogged = true;
+            context.LogInfo(
+                $"[stable] 稳定模式已开启：每帧整屏识别，不复用识别结果、不做局部探测；"
+                + $"每次输入后等待 {GetStableSettleDelay(context).TotalMilliseconds:0} ms，再用之后才开始拍的新画面判断。",
+                "analysis");
+        }
 
         try
         {
@@ -143,6 +255,12 @@ public sealed partial class ChaosModeTask
                         frameSource = "latest";
                         frameLease = await context.GetLatestFrameAsync(cancellationToken).ConfigureAwait(false);
                     }
+                }
+                else if (stableMode)
+                {
+                    frameLease = await AcquireStableFrameAsync(context, cancellationToken)
+                        .ConfigureAwait(false);
+                    frameSource = "stable";
                 }
                 else
                 {
@@ -202,6 +320,13 @@ public sealed partial class ChaosModeTask
                     context.LogInfo("等待新画面超时，帧总线将继续轮询。", "warning");
                 }
 
+                // 稳定模式下不拿"最新帧"兜底：它不检查是否在输入之后拍摄，可能是点击前的画面。
+                // 跳过这一轮，下一轮重新等待合格的新帧。
+                if (stableMode)
+                {
+                    return true;
+                }
+
                 // Keep the state machine ticking instead of idling: the peek forces a fresh
                 // capture, so the frame sequence advances (retry gates count frames) and the
                 // OCR result is reused when nothing changed, leaving only the route cost.
@@ -240,7 +365,9 @@ public sealed partial class ChaosModeTask
                 _reusableRecognition = null;
             }
 
-            var reuseOcr = reusedRecognition is not null
+            // 稳定模式：不复用识别结果、不做底部/中心局部探测，每帧都整屏识别。
+            var reuseOcr = !stableMode
+                           && reusedRecognition is not null
                            && ShouldReuseFrameRecognition(frameChange, _consecutiveReuses)
                            && _consecutiveReuses < RecognitionReuseFrameLimit
                            // Only the real engine: scripted test providers expect one call per
@@ -270,7 +397,8 @@ public sealed partial class ChaosModeTask
             }
             // 只有画面基本没变（还是同一页）才做底部区域探测；一旦切页（mae 大）必须全图 OCR，
             // 否则新页面的标题/正文都读不到，装备页就会被误判成"确认页"而卡在灰色确认上。
-            else if (IsFooterButtonOnlyRoute(_lastRouteId)
+            else if (!stableMode
+                     && IsFooterButtonOnlyRoute(_lastRouteId)
                      && frameChange.Full < FooterProbeMaxScreenChange
                      && TryFooterButtonProbe(
                          context,
@@ -282,7 +410,9 @@ public sealed partial class ChaosModeTask
                 recognized = footerRecognition!;
                 usedRegionProbe = true;
             }
-            else if (Volatile.Read(ref _confirmationProbeArmed) != 0 && !_targetMemberArchiveFlow.IsActive)
+            else if (!stableMode
+                     && Volatile.Read(ref _confirmationProbeArmed) != 0
+                     && !_targetMemberArchiveFlow.IsActive)
             {
                 var scope = OcrScanScope.FromRelative(
                     CenterConfirmationProbeId,
@@ -372,6 +502,13 @@ public sealed partial class ChaosModeTask
                 centerConfirmation?.Point,
                 frameLease.CapturedAt);
             ObserveEquipmentInstallLifecycle(page);
+            // Python #1/#2/#5/#6/#7 对每一帧都执行、与页面无关，所以放在路由之前
+            // （见 ChaosModeTask.Progress.cs）。返回 true 表示本帧已被关键词暂停/自动停止消费。
+            if (RunFramePrelude(page))
+            {
+                return true;
+            }
+
             var routeStarted = Stopwatch.GetTimestamp();
             // Predicted-first routing: on an unchanged screen the route set is identical to
             // the previous frame, so reuse it instead of re-evaluating all 65 predicates
@@ -380,7 +517,9 @@ public sealed partial class ChaosModeTask
             // so a change in the screen still goes through full routing.
             var pageFingerprint = page.Observation.Fingerprint.Value;
             IReadOnlyList<FrameRoute<ChaosModePage>> routedRoutes;
-            if (_routedRoutes.Count > 0
+            // 稳定模式不复用路由结果：每帧都重新判断全部页面条件。
+            if (!stableMode
+                && _routedRoutes.Count > 0
                 && string.Equals(_routedFingerprint, pageFingerprint, StringComparison.Ordinal)
                 && _routedReuseCount < RoutedReuseLimit)
             {
@@ -897,10 +1036,17 @@ public sealed partial class ChaosModeTask
                 return ResumeTargetMemberArchiveConsumerId;
             }
 
-            if (GetCurrentHpPercent(page) is not null)
+            // Python handle_save_target_member (utils_chaos.py:708)：生命值为 0% 也不算主界面。
+            if (GetCurrentHpPercent(page) is > 0)
             {
                 return SaveTargetMemberConsumerId;
             }
+        }
+
+        // Python #17 handle_archive_target_member：没经过 #3 也认信息统计页面（memberinfo）。
+        if (ShouldEnterTargetMemberArchive(page))
+        {
+            return TargetMemberArchiveConsumerId;
         }
 
         return routed?.Id;

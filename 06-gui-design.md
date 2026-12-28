@@ -82,6 +82,78 @@
 
 当前已完成选区标注、裁切、PP-OCRv5 自动文本检测与逐行 OCR、直接尺度的 OpenCV 模板匹配和最小窗口布局验证。Windows Graphics Capture（WGC）已接入并作为自动捕获的首选路径，失败时可回退到 PrintWindow 或 BitBlt；模板多尺度搜索仍待补充。
 
+### 3.4 截图标注
+
+用途：调试时在截图上框出判断区域、标出该点的位置并写说明，保存后把文件夹交给 AI，AI 直接读精确坐标，不用猜。
+
+打开方式：开发测试页「截图标注」按钮（没有截图也能打开），或单击截图缩略图进入 1:1 预览。标注功能都在预览窗口右侧栏，原有的拖选区、裁切保存、OCR 识别选区、多尺度找图、底栏坐标不变，OCR 和找图仍然针对当前选区。
+
+**图片来源**（侧栏「图片来源」）
+
+| 按钮 | 作用 |
+|---|---|
+| 当前截图 | 主界面最近一次截图。窗口里没有标注时，主界面新截图会自动替换画面（与以前一样）；已有标注时画面保持不变，侧栏提示后由用户点此按钮切换 |
+| 打开图片… | 任意 PNG（也接受 jpg/bmp），统一转成 96 DPI BGRA32，坐标即图片像素 |
+| 打开决策快照… | 选一个快照文件夹（需要 `metadata.json` + `original.png`），显示 `original.png`；`metadata.json` 里的程序判断区域（`regions`）画成带名称的虚线框（只读，可开关），快照 OCR 行框也可开关；文件夹里已有 `annotations.user.json` 时一并载入继续编辑 |
+| 打开标注… | 重新打开以前保存的标注文件夹（需要 `annotations.json` + `original.png`）继续编辑；选决策快照文件夹也可以 |
+
+**标注**
+
+- 工具切换「框选区域 / 标点」。框选沿用原来的拖拽选区；标点是单击（按住可拖动微调），记录鼠标下的像素。
+- 填「名称」（必填，如“商店删卡按钮”）和「说明」（可选，如“这一页应判断为商店”“应点这里”），点「添加标注」或在名称/说明框按回车。画完选区或点后，若名称框在侧栏可见区域内，焦点会自动移到名称框。
+- 每个标注自动编号、按编号配色，图上画出框或点、编号和名称。删除后其余标注重新编号。
+- 标注列表显示编号、类型、名称、相对坐标（0–1，4 位小数）和像素坐标；点选高亮并滚动到该处，下方可改名称/说明；`Delete` 删除选中项（焦点不在文本框时）；「全部清空」需确认。
+- 「识别标注区域文字」：区域标注逐个裁切后跑 PP-OCRv5；点标注在点周围约 400x120 像素内识别，取包含该点、面积最小的文本行（同 `FindBoxAtPoint`）。决策快照来源可勾选「用快照 metadata.json 里的 OCR 行」，按 `RelativeRegion.Contains` 的规则（文本行中心落在区域内，边界包含）筛选，不重新识别。结果记入该标注的 `ocrText`。
+- 「整体说明」写整页结论，例如“这一页应判断为商店”。
+- 快捷键：`Ctrl+S` 保存；`Esc` 先取消正在画或画好未添加的选区/点，没有时才关闭窗口；有未保存修改时，关闭预览窗口、切换图片来源、关闭主窗口都会询问（是 = 保存后继续，否 = 放弃，取消 = 留下）。
+
+**保存位置**（「保存标注」/ `Ctrl+S`）
+
+| 来源 | 位置 | 写入的文件 |
+|---|---|---|
+| 当前截图、打开图片 | `<程序目录>\diagnostics\annotations\<yyyyMMdd-HHmmss>[-第一个标注名]\`，重名时加 `-2`、`-3`；同一次编辑再保存覆盖同一个文件夹 | `original.png`、`annotated.png`、`annotations.json` |
+| 决策快照 | 该快照文件夹 | `annotations.user.json`、`annotated.user.png`；不改原有的 `original.png`、`annotated.png`、`metadata.json`、`regions.suggested.json`、`context.log` |
+| 重新打开的标注 | 原文件夹 | 覆盖上面三个文件 |
+
+`<程序目录>` 是 `AppContext.BaseDirectory`（`run-gui.cmd` 启动时为 `Kes.Gui\bin\Debug\net9.0-windows10.0.19041.0\`）。诊断文件的目录约定：`diagnostics\` 放「导出诊断」的 JSON（「打开诊断目录」打开它），标注放它下面的 `annotations\`；`logs\` 放运行日志和 `frame-trace-<会话>.jsonl`（`KES_FRAME_TRACE` 可改目录）；派发样本在仓库根的 `frame-samples\`。`DecisionSnapshotService` 的输出目录由调用方传入，GUI 目前没有接入，建议放 `diagnostics\decision-snapshots\`，「打开决策快照…」默认从这里开始选。路径与文件名常量在 `Automation.Core\DeveloperTools\ScreenshotAnnotation.cs` 的 `ScreenshotAnnotationPaths`。
+
+`annotated.png` 尺寸等于原图像素，只画用户标注（框/点、编号、名称），不画程序区域和 OCR 行框。
+
+**「复制给 AI」**：没保存就先保存，然后把下面这样的文字放进剪贴板，直接粘贴到对话里：
+
+```text
+截图标注文件夹：…\diagnostics\annotations\20261218-153000-商店删卡按钮
+文件：original.png（原图）、annotated.png（标注图）、annotations.json（坐标）
+图片尺寸：1920x1080 像素
+来源：当前截图
+坐标：相对坐标 0–1，左上角为原点（与 RelativeRegion / FindBoxAtPoint 相同）；像素坐标基于原图。
+整体说明：这一页应判断为商店
+标注（2 条）：
+1. 商店删卡按钮 区域 (0.1000, 0.2000)-(0.3000, 0.4000) 像素 x=192 y=216 w=384 h=216 说明：应点这里 识别文字：删除
+2. 确认按钮 点 (0.9448, 0.9176) 像素 (1814, 991)
+```
+
+**annotations.json 字段**（UTF-8 无 BOM、缩进、中文不转义；读取时宽松：缺字段取默认值，字段名不区分大小写，数字可写成字符串，没有 `kind` 时按坐标推断，只有像素或只有相对坐标时互相换算，没有坐标的条目丢弃，编号按文件顺序重排为 1..n）
+
+| 字段 | 说明 |
+|---|---|
+| `schemaVersion` | 当前为 `1` |
+| `createdAt` / `updatedAt` | 第一次创建 / 最后保存时间（ISO 8601，带时区） |
+| `source.kind` | `capture`（主界面截图）、`file`（打开的图片）、`decision-snapshot`（决策快照）、`annotation`（「打开标注…」重新打开后再保存的文件夹；缺 `source` 的旧文件读入时也按它处理） |
+| `source.path` | 图片路径、快照文件夹或重新打开的标注文件夹；`capture` 时省略 |
+| `source.reasonId` / `source.pageLabel` | 决策快照的判断点 ID 和页面名称 |
+| `frame.width` / `frame.height` | 原图像素尺寸 |
+| `images.original` / `images.annotated` | 同文件夹里的原图和标注图文件名 |
+| `note` | 整体说明 |
+| `annotations[].index` | 编号，从 1 开始 |
+| `annotations[].kind` | `region` 或 `point` |
+| `annotations[].label` / `note` | 名称 / 说明 |
+| `annotations[].relative` | 区域：`{left, top, right, bottom}`；点：`{x, y}`。0–1，左上角为原点，4 位小数，与 `RelativeRegion` / `FindBoxAtPoint` 相同 |
+| `annotations[].pixels` | 区域：`{x, y, width, height}`；点：`{x, y}`。原图像素，已夹紧在图内（区域至少 1x1，点在 `0..width-1`） |
+| `annotations[].ocrText` | 可选，识别到的文字（多行用空格连接） |
+
+换算规则：区域 `left = x / width`、`right = (x + width) / width`（`top`/`bottom` 同理），点 `x = 像素x / width`；反向换算四舍五入到整数像素。打开图片尺寸与 `frame` 不同时按相对坐标重算像素。模型、JSON 读写、坐标换算、OCR 行筛选、剪贴板文字和 `metadata.json` 读取都在 `Automation.Core\DeveloperTools`（`ScreenshotAnnotation*.cs`、`DecisionSnapshotReader.cs`），由 `Automation.Core.Tests\ScreenshotAnnotationTests.cs` 覆盖；WPF 部分在 `Kes.Gui\DeveloperPreviewWindow.Annotations.cs` 和 `Kes.Gui\DeveloperTools\ScreenshotAnnotation*.cs`。
+
 ## 4. 会话详情
 
 详情面板包括：
@@ -103,6 +175,7 @@
 公共控件项目只提供：
 
 - `StringListEditor`
+- `CountedListEditor`（「名称 + 次数」列表，每项卡名文本框 + 次数数字框；用于「移除卡牌列表」，见 `Kes.Gui/Views/CountedListEditorWindow.xaml`）
 - `KeyValueListEditor`
 - `SessionListView`
 - `LogPanelView`

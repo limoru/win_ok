@@ -233,16 +233,33 @@ public sealed class ChaosModeTaskScreenshotFrameBusTests
         return new BgraFrame(bgra.Cols, bgra.Rows, pixels);
     }
 
-    private sealed class StaticFrameSource(FrameLease frame) : IFrameSource
+    /// <summary>
+    /// 模拟实时截图一个不变的画面：像素不变，但每次截图都是新序号、新时间戳。
+    /// 原来总返回同一张旧帧，机器忙时一帧处理超过 500 ms，点击前的「画面仍在」核对
+    /// 拿不到新帧，点击被放弃，测试随机超时。
+    /// </summary>
+    private sealed class StaticFrameSource(FrameLease frame) : IFrameSource, IFrameSourceCaptureNow
     {
+        private long _sequence = frame.Sequence;
+
         public ValueTask<FrameLease> GetLatestAsync(CancellationToken cancellationToken = default)
-            => ValueTask.FromResult(frame);
+            => ValueTask.FromResult(Next());
+
+        public ValueTask<FrameLease?> CaptureNowAsync(
+            TimeSpan timeout,
+            CancellationToken cancellationToken = default)
+            => ValueTask.FromResult<FrameLease?>(Next());
 
         public ValueTask<FrameLease> WaitNextAsync(
             long afterSequence,
             TimeSpan timeout,
             CancellationToken cancellationToken = default)
-            => ValueTask.FromResult(frame);
+            => ValueTask.FromResult(Next());
+
+        private FrameLease Next()
+            => frame is IBgraFrameLease bgra
+                ? new TestBgraFrameLease(bgra.Frame, Interlocked.Increment(ref _sequence))
+                : frame;
     }
 
     private sealed class StaticOcrProvider(OcrFrameResult result) : IOcrProvider
@@ -301,8 +318,8 @@ public sealed class ChaosModeTaskScreenshotFrameBusTests
             => ValueTask.CompletedTask;
     }
 
-    private sealed class TestBgraFrameLease(BgraFrame frame) : FrameLease(
-        1,
+    private sealed class TestBgraFrameLease(BgraFrame frame, long sequence = 1) : FrameLease(
+        sequence,
         DateTimeOffset.Now,
         frame.Width,
         frame.Height,

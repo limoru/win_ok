@@ -58,6 +58,10 @@ public sealed partial class ChaosModeTask
         new(0.650, 0.140, 0.955, 0.820)
     ];
 
+    /// <summary>
+    /// <paramref name="OcrText"/> is the card title ("记忆：xxx"); <paramref name="Description"/> is the
+    /// rest of the card text in the same column. Python matches 卡名 +「：:」+ 描述 (recognize_cards).
+    /// </summary>
     private sealed record SnowMemoryCandidate(
         int Index,
         string OcrText,
@@ -65,7 +69,8 @@ public sealed partial class ChaosModeTask
         OcrTextLine? RefreshLine,
         int? RefreshRemaining,
         int? RefreshLimit,
-        RelativeRegion Region);
+        RelativeRegion Region,
+        string Description = "");
 
     private static bool IsSnowboundPromiseSeason(ChaosModePage page)
         => string.Equals(
@@ -152,15 +157,35 @@ public sealed partial class ChaosModeTask
             return false;
         }
 
+        // Python #8 handle_close_page 排在所有记忆处理器之前：记忆页面上有「点击屏幕 / 点击空白」提示时
+        // 整个雪季路由让给 close-page（选择铭刻的记忆页面本身也满足下面的「无图标事件」，不能只跳过记忆分支）。
+        if (ShouldYieldSnowMemoryPage(page))
+        {
+            return false;
+        }
+
+        // 前往记忆之末（Python #62）不在这里：它有自己的 memory-end 路由（368），
+        // 排在卡厄思奖励结算 / 领取之后，不会抢在只打第一层退出或领取奖励之前点掉。
         return IsSnowWhiteMemoryPage(page)
                || IsSnowPromisePage(page)
                || IsSnowShopOrRestActivityFlashPage(page)
                || IsSnowMemorySelectionPage(page)
                || IsSnowMemberSelectionPage(page)
                || IsSnowPrecisionActionPage(page)
-               || IsSnowMemoryEndPage(page)
-               || IsSnowEventWithoutIconPage(page);
+               || (IsSnowEventWithoutIconPage(page) && !ShouldYieldSnowEventFallback(page));
     }
+
+    /// <summary>
+    /// 无图标事件按 F1 是 C# 自己的事件兜底（Python 对应 #83 handle_event_task）。Python #79 handle_escape、
+    /// #80 handle_pending_memory_escape 都排在 #83 之前，所以记忆逃脱待执行（生命值可读）或逃脱路由要处理
+    /// 右下角「逃脱」（有逃脱指令 / 菜单带「取消」）时，不按 F1，交给对应路由。
+    /// </summary>
+    private static bool ShouldYieldSnowEventFallback(ChaosModePage page)
+        => IsMemoryEscapeActionable(page) || ShouldHandleEscapePage(page);
+
+    private static bool ShouldYieldSnowMemoryPage(ChaosModePage page)
+        => ShouldYieldSnowMemoryPageToClosePage(page)
+           && (IsSnowMemorySelectionPage(page) || IsSnowPrecisionActionPage(page));
 
     private static string ResolveSnowSeasonActionStage(ChaosModePage page)
     {
@@ -189,11 +214,6 @@ public sealed partial class ChaosModeTask
         if (IsSnowPrecisionActionPage(page))
         {
             return "snow-precision-action";
-        }
-
-        if (IsSnowMemoryEndPage(page))
-        {
-            return "snow-memory-end";
         }
 
         return "snow-season";
@@ -238,6 +258,13 @@ public sealed partial class ChaosModeTask
             return true;
         }
 
+        // Python #8 handle_close_page 排在所有记忆处理器之前：记忆页面上出现「点击屏幕 / 点击空白」
+        // 提示时交给 close-page 路由，不在提示下面点记忆页面的按钮（路由判断里已经让出，这里再防一次）。
+        if (ShouldYieldSnowMemoryPage(page))
+        {
+            return false;
+        }
+
         if (await HandleSnowMemorySelectionAsync(page, cancellationToken).ConfigureAwait(false))
         {
             return true;
@@ -253,9 +280,11 @@ public sealed partial class ChaosModeTask
             return true;
         }
 
-        if (await HandleSnowMemoryEndAsync(page, cancellationToken).ConfigureAwait(false))
+        // Python #79 handle_escape / #80 handle_pending_memory_escape 排在事件处理（#83）之前：
+        // 记忆逃脱待执行且生命值可读、或逃脱菜单已打开时，不按 F1 推进事件，交给对应路由。
+        if (ShouldYieldSnowEventFallback(page))
         {
-            return true;
+            return false;
         }
 
         return await HandleSnowEventWithoutIconAsync(page, cancellationToken).ConfigureAwait(false);
@@ -280,8 +309,21 @@ public sealed partial class ChaosModeTask
             return planInstruction;
         }
 
-        var precision = options.FirstOrDefault(option =>
-            ContainsSnowText(page, option.Description, "精密加工记忆"));
+        // Python handle_event_task (utils.py:4145-4180)：本节点进入过精密加工记忆（记忆雕琢）页面后
+        // 选「就此离开 / 离开 / 事件结束」结束事件，否则优先进入雕琢记忆。
+        // 不这样做的话，雕琢完成离开后事件对话仍有「精密加工记忆」选项，会反复进入。
+        if (page.State.PrecisionMemoryVisited)
+        {
+            var leave = options.FirstOrDefault(option => IsSnowPrecisionLeaveOption(page, option.Description));
+            if (leave is not null)
+            {
+                page.Context.LogInfo("已进入过精密加工记忆/雕琢记忆，选择「离开」结束事件。", "activity");
+            }
+
+            return leave;
+        }
+
+        var precision = options.FirstOrDefault(option => IsSnowPrecisionEventOption(page, option.Description));
         if (precision is not null)
         {
             phase = SnowSeasonPhase.PrecisionEventSelected;
@@ -291,15 +333,36 @@ public sealed partial class ChaosModeTask
         return null;
     }
 
+    /// <summary>Python utils.py:4167：选项描述含「雕琢记忆 / 记忆雕琢 / 精密加工」。</summary>
+    private static bool IsSnowPrecisionEventOption(ChaosModePage page, string description)
+        => ContainsSnowText(page, description, "精密加工")
+           || ContainsSnowText(page, description, "记忆雕琢")
+           || ContainsSnowText(page, description, "雕琢记忆");
+
+    /// <summary>Python utils.py:4152：选项描述含「就此离开 / 离开 / 事件结束」。</summary>
+    private static bool IsSnowPrecisionLeaveOption(ChaosModePage page, string description)
+        => ContainsSnowText(page, description, "离开")
+           || description.Contains("事件结束", StringComparison.Ordinal)
+           || description.Contains("事件結束", StringComparison.Ordinal);
+
     private static string? ResolveSnowSeasonEventSelectionKey(EventOption option)
     {
         var description = option.Description.Replace(" ", string.Empty, StringComparison.Ordinal);
         return description.Contains("领受计划的指示", StringComparison.Ordinal)
             || description.Contains("傾受計劃的指示", StringComparison.Ordinal)
             ? "领受计划的指示"
-            : description.Contains("精密加工记忆", StringComparison.Ordinal)
+            : description.Contains("精密加工", StringComparison.Ordinal)
+              || description.Contains("记忆雕琢", StringComparison.Ordinal)
+              || description.Contains("記憶雕琢", StringComparison.Ordinal)
+              || description.Contains("雕琢记忆", StringComparison.Ordinal)
+              || description.Contains("雕琢記憶", StringComparison.Ordinal)
                 ? "精密加工记忆"
-                : null;
+                : description.Contains("离开", StringComparison.Ordinal)
+                  || description.Contains("離開", StringComparison.Ordinal)
+                  || description.Contains("事件结束", StringComparison.Ordinal)
+                  || description.Contains("事件結束", StringComparison.Ordinal)
+                    ? "离开"
+                    : null;
     }
 
     private static void ResetSnowMemoryAttempts(ChaosRunState state)
@@ -326,6 +389,8 @@ public sealed partial class ChaosModeTask
         {
             return;
         }
+
+        ClearSnowPhaseOnRoutePage(page);
 
         var state = page.State;
         if (IsSnowWhiteMemoryPage(page))
@@ -360,7 +425,15 @@ public sealed partial class ChaosModeTask
 
     private static bool IsSnowMemorySelectionPage(ChaosModePage page)
     {
-        if (FindSnowLine(page, "选择铭刻的记忆") is not null)
+        // Python handle_memory_card_select a2 (utils_chaos.py:231) 只看标题区域；C# 也接受其他位置的
+        // 「选择铭刻的记忆」文字（原有行为），繁中服另认「选择刻印的记忆」。
+        if (FindSnowMemorySelectTitleLine(page) is not null || HasSnowMemorySelectTitle(page))
+        {
+            return true;
+        }
+
+        // Python handle_memory_process a2/a3 (utils_chaos.py:82-87)：加工记忆三选一按标题区域识别。
+        if (IsMemoryProcessPickerTitlePage(page))
         {
             return true;
         }
@@ -396,6 +469,7 @@ public sealed partial class ChaosModeTask
 
     private static bool IsSnowPrecisionMemoryPage(ChaosModePage page)
         => page.State.SnowSeasonPhase == SnowSeasonPhase.PrecisionCardChoice
+           || IsMemoryProcessPickerTitlePage(page)
            || (FindSnowLine(page, "选择铭刻的记忆") is not null
                && FindSnowLine(page, "加工记忆") is not null);
 
@@ -418,11 +492,18 @@ public sealed partial class ChaosModeTask
         // The templates are only used once the page is routed here.
         // The 加工记忆 picker also contains a "加工记忆" title, so it must not be treated as
         // the action page ("查看原件" only exists on the picker).
-        return FindSnowLine(page, "选择铭刻的记忆") is null
+        // Python handle_precision_memory_process a2 (utils_chaos.py:1376) 认标题区域的
+        // 「精密加工记忆 / 精密加工 / 记忆雕琢」；C# 另外认按钮文字（原有行为）。繁中服的
+        // 「记忆雕琢 / 记忆加工」也算（zh_tw.py:21、23）。
+        return FindSnowMemorySelectTitleLine(page) is null
                && FindSnowLine(page, "查看原件") is null
+               && !IsMemoryProcessPickerTitlePage(page)
                && RecognizeEventOptions(page).Count == 0
-               && (FindSnowActionButtonLine(page, "加工记忆", "精密加工记忆") is not null
-                   || FindSnowLine(page, "精密加工记忆") is not null);
+               && (HasPrecisionMemoryTitle(page)
+                   || page.Recognized.Lines.Any(line =>
+                       ContainsMemoryProcessTerm(page, line.Text)
+                       && !ContainsPrecisionButtonTerm(page, line.Text))
+                   || page.Recognized.Lines.Any(line => ContainsPrecisionButtonTerm(page, line.Text)));
     }
 
     /// <summary>
@@ -473,8 +554,14 @@ public sealed partial class ChaosModeTask
             .OrderByDescending(line => line.Score)
             .FirstOrDefault();
 
+    /// <summary>
+    /// Python handle_go_to_memory_end (utils_chaos.py:1321)：右下区域含「记忆之末」的文字框，或区域文字拼起来含
+    /// 「记忆之末」。C# 另外接受其他位置的「前往记忆之末」（原有行为）。
+    /// </summary>
     private static bool IsSnowMemoryEndPage(ChaosModePage page)
-        => FindSnowLine(page, "前往记忆之末") is not null;
+        => FindMemoryEndButtonLine(page) is not null
+           || HasMemoryEndRegionText(page)
+           || FindSnowLine(page, "前往记忆之末") is not null;
 
     private static bool IsSnowEventWithoutIconPage(ChaosModePage page)
     {
@@ -572,16 +659,33 @@ public sealed partial class ChaosModeTask
         }
 
         var state = page.State;
+        var pickerEvidence = IsMemoryProcessPickerTitlePage(page) || IsSnowPrecisionCardChoicePage(page);
         var precision = IsSnowPrecisionMemoryPage(page)
-                        || IsSnowPrecisionCardChoicePage(page)
+                        || pickerEvidence
                         || state.SnowSeasonPhase is SnowSeasonPhase.PrecisionEventSelected
                             or SnowSeasonPhase.PrecisionCardConfirmed;
+        // Python handle_memory_process a4 (utils_chaos.py:91)：认出加工记忆页面就记
+        // memory_process_done / precision_memory_visited，回到记忆雕琢页面不再点「记忆加工」。
+        if (pickerEvidence)
+        {
+            state.MemoryProcessDone = true;
+            state.PrecisionMemoryVisited = true;
+        }
+
+        var phaseBeforeFrame = state.SnowSeasonPhase;
         if (precision)
         {
             // Only bootstrap the phase; a later precision phase must survive this frame.
             if (state.SnowSeasonPhase is SnowSeasonPhase.None or SnowSeasonPhase.PrecisionCardChoice)
             {
                 state.SnowSeasonPhase = SnowSeasonPhase.PrecisionCardChoice;
+            }
+
+            // Python handle_memory_process b2-b7 (utils_chaos.py:117-137)：新词条单卡展示 / 确认已变橙。
+            if (await TryHandleMemoryProcessResultAsync(page, phaseBeforeFrame, cancellationToken)
+                    .ConfigureAwait(false))
+            {
+                return true;
             }
         }
         else if (state.SnowSeasonPhase is SnowSeasonPhase.None or SnowSeasonPhase.PlanMemoryChoice)
@@ -620,9 +724,10 @@ public sealed partial class ChaosModeTask
             }
 
             state.ResetRecognitionMiss(SnowPrecisionCardConfirmMissKey);
+            // Python handle_memory_process d6 (utils_chaos.py:172)：找不到确认按钮时点固定确认位置 (0.885, 0.935)。
             await ClickPointAsync(
                     page,
-                    FooterConfirmButtonHotspot,
+                    MemoryProcessConfirmFallbackPoint,
                     "确认选择的加工记忆卡牌（固定热点兜底）",
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -743,6 +848,20 @@ public sealed partial class ChaosModeTask
             return true;
         }
 
+        // Python handle_memory_card_select b3-b6 (utils_chaos.py:246-255)：带 target 钉子标记的卡最优先。
+        if (!precision
+            && await TrySelectSnowMemoryTargetAsync(page, cancellationToken).ConfigureAwait(false))
+        {
+            return true;
+        }
+
+        // Python handle_memory_process c1-d7 (utils_chaos.py:139-182)：按加工记忆词条选卡，未命中
+        // （包括没有任何词条）点跳过。加工记忆三选一到这里就处理完，下面只剩铭刻记忆。
+        if (precision)
+        {
+            return await TryHandleMemoryProcessSelectionAsync(page, cancellationToken).ConfigureAwait(false);
+        }
+
         var candidates = ReadSnowMemoryCandidates(page, includeRefreshButtons: !precision);
         if (candidates.Count == 0)
         {
@@ -787,51 +906,21 @@ public sealed partial class ChaosModeTask
         }
         state.ResetRecognitionMiss(SnowMemoryTextMissKey);
 
-        var priorityKey = precision
-            ? ChaosModeConfigSchema.SnowPrecisionMemoryPriorityKey
-            : ChaosModeConfigSchema.SnowMemoryPriorityKey;
+        var priorityKey = ChaosModeConfigSchema.SnowMemoryPriorityKey;
 
-        // Precision ("加工记忆") selection is positional: the three candidates always sit in
-        // the same three columns and their titles are identical, so a keyword cannot tell them
-        // apart. The configured value is 1/2/3 = left/middle/right.
-        if (precision
-            && ReadSnowMemoryPosition(page, priorityKey) is int preferredSlot)
-        {
-            var configuredCandidate = recognizedCandidates
-                .FirstOrDefault(candidate => candidate.Index == preferredSlot);
-            if (configuredCandidate is not null)
-            {
-                state.ResetRecognitionMiss(SnowMemoryPositionMissKey);
-                await SelectSnowMemoryCandidateAsync(
-                        page,
-                        configuredCandidate,
-                        precision,
-                        $"配置位置第{preferredSlot + 1}张",
-                        cancellationToken)
-                    .ConfigureAwait(false);
-                return true;
-            }
-
-            var positionMiss = state.IncrementRecognitionMiss(SnowMemoryPositionMissKey);
-            if (positionMiss < SnowMemoryRecognitionMaxFrames)
-            {
-                page.Context.LogInfo(
-                    $"配置要选第{preferredSlot + 1}张卡牌，当前未识别到该位置，等待重试（{positionMiss}/{SnowMemoryRecognitionMaxFrames}）。",
-                    "activity");
-                return true;
-            }
-
-            page.Context.LogInfo(
-                $"连续{SnowMemoryRecognitionMaxFrames}帧未识别到第{preferredSlot + 1}张卡牌，改为随机选择。",
-                "warning");
-        }
-
+        // Python handle_memory_card_select b7-b11 (utils_chaos.py:257-266)：命中「指定记忆卡牌」
+        // （C# 键「选择铭刻的记忆」，可填多项，按顺序匹配 卡名 +「：:」+ 描述）。
         var chosen = FindConfiguredSnowMemoryCandidate(
             page,
             recognizedCandidates,
-            page.Context.Config.GetStringList(priorityKey));
+            ReadMemoryKeywordItems(page, priorityKey));
         if (chosen is not null)
         {
+            if (!precision)
+            {
+                ClearMemoryEscape(page);
+            }
+
             await SelectSnowMemoryCandidateAsync(
                     page,
                     chosen,
@@ -983,8 +1072,19 @@ public sealed partial class ChaosModeTask
 
                 return true;
             }
+
+            // Python handle_memory_card_select c2/c3 (utils_chaos.py:270-277)：要退出本局之前，
+            // 先确认卡面和刷新按钮都加载完（最多再等 2 帧）。
+            // Python e1-e4 (utils_chaos.py:293-303)：刷新用尽仍未命中 → memory_escape_pending，第一次点右上角。
+            if (ShouldWaitForSnowMemoryLoad(page, candidates, refreshCandidates)
+                || await TryBeginSnowMemoryEscapeAsync(page, cancellationToken).ConfigureAwait(false))
+            {
+                return true;
+            }
         }
 
+        // Python handle_memory_card_select e5/e6 (utils_chaos.py:305-310)：已点过右上角仍在弹窗里时，
+        // 随机选一张卡关掉弹窗，之后由 pending-memory-escape 点菜单逃脱（「选择铭刻的记忆」留空时也一样）。
         // 同一屏只摇一次：每次重试都重新随机会让目标来回跳，点击被拦后永远提交不了。
         var memoryStateKey = page.Observation.StateKey.Value;
         SnowMemoryCandidate? randomChoice = null;
@@ -1132,7 +1232,48 @@ public sealed partial class ChaosModeTask
             return false;
         }
 
+        // Python handle_precision_memory_process (utils_chaos.py:1372)
         var state = page.State;
+        // a4 (utils_chaos.py:1385)：认出页面就记 precision_memory_visited，事件对话之后选「离开」。
+        state.PrecisionMemoryVisited = true;
+
+        // a6-c4 (utils_chaos.py:1392-1424)：⚙「加工记忆」开启、本节点还没加工过、当前卡没命中词条，
+        // 且「记忆加工」按钮可用（橙色）时先点它转换词条。按钮找不到或变灰就直接雕琢。
+        // 按钮识别：C# 模板优先（标题横幅里也有同样的字），再用 Python 的左下区域 OCR。
+        if (!state.MemoryProcessDone && DecideMemoryProcess(page))
+        {
+            var processButton = FindMemoryProcessButton(page);
+            if (processButton is { Active: true })
+            {
+                state.MemoryProcessDone = true;
+                state.ResetRecognitionMiss(MemoryProcessRetryKey);
+                state.SnowSeasonPhase = SnowSeasonPhase.PrecisionCardChoice;
+                MarkSnowInput(state);
+                page.Context.LogInfo(
+                    $"当前卡牌未命中加工记忆词条，点击左侧「记忆加工」转换词条（{processButton.Source}）。",
+                    "activity");
+                await ClickPointAsync(page, processButton.Point, "点击加工记忆", cancellationToken)
+                    .ConfigureAwait(false);
+                return true;
+            }
+
+            page.Context.LogDebug(
+                processButton is null
+                    ? "记忆雕琢页面：未找到「记忆加工」按钮，直接雕琢。"
+                    : "记忆雕琢页面：「记忆加工」按钮未激活，直接雕琢。");
+        }
+
+        // d1/d2 (utils_chaos.py:1431-1440)：雕琢按钮区域出现「完成」= 精密加工已完成，交给「离开」。
+        if (FindPrecisionMemoryDoneLine(page) is { } doneLine)
+        {
+            LogSnowMemoryOnce(
+                page,
+                "precision-done",
+                $"精密加工记忆已完成（按钮「{doneLine.Text}」），跳过点击并交由离开按钮退出。");
+            return false;
+        }
+
+        // C# 防抖：刚点过精密加工记忆，3 秒内同一页面不重复点（等待确认弹窗或页面刷新）。
         if (state.SnowSeasonPhase == SnowSeasonPhase.PrecisionConfirmPending
             && HasRecentSnowInput(state))
         {
@@ -1140,93 +1281,58 @@ public sealed partial class ChaosModeTask
             return true;
         }
 
-        // Once the card for this round has been chosen the next step on the overview page is the
-        // 精密加工记忆 button. The 加工记忆 button stays on screen (and is greyed out after
-        // use, and it may only be used once per node anyway), so it stays out of the loop.
-        var processButtonAlreadyUsed = state.SnowSeasonPhase
-            is SnowSeasonPhase.PrecisionEventSelected
-                or SnowSeasonPhase.PrecisionCardConfirmed
-                or SnowSeasonPhase.PrecisionConfirmPending;
-
-        var processingPoint = processButtonAlreadyUsed
-            ? null
-            : FindMemoryActionPoint(page, MemoryProcessFeatureName);
-        if (processingPoint is not null)
+        // d3-d6 (utils_chaos.py:1442-1461)：找「精密加工记忆」按钮；变灰（材料用完）交给「离开」。
+        var precisionButton = FindPrecisionMemoryButton(page);
+        if (precisionButton is null)
         {
-            state.SnowSeasonPhase = SnowSeasonPhase.PrecisionCardChoice;
-            MarkSnowInput(state);
-            page.Context.LogInfo("检测到加工记忆按钮（模板匹配），先执行本次加工。", "activity");
-            await ClickPointAsync(
-                    page,
-                    processingPoint.Value,
-                    "点击加工记忆",
-                    cancellationToken)
-                .ConfigureAwait(false);
-            return true;
+            return false;
         }
 
-        var precisionPoint = FindMemoryActionPoint(page, MemoryFineProcessFeatureName);
-        if (precisionPoint is not null)
+        if (!precisionButton.Active)
         {
-            state.SnowSeasonPhase = SnowSeasonPhase.PrecisionConfirmPending;
-            MarkSnowInput(state);
-            page.Context.LogInfo("检测到精密加工记忆按钮（模板匹配），提交精密加工。", "activity");
-            await ClickPointAsync(
-                    page,
-                    precisionPoint.Value,
-                    "点击精密加工记忆",
-                    cancellationToken)
-                .ConfigureAwait(false);
-            return true;
-        }
-
-        // OCR fallback for frames where the templates did not match (e.g. an unusual scale).
-        var processing = processButtonAlreadyUsed
-            ? null
-            : FindSnowActionBandLine(page, "加工记忆");
-        if (processing is not null)
-        {
-            state.SnowSeasonPhase = SnowSeasonPhase.PrecisionCardChoice;
-            MarkSnowInput(state);
-            page.Context.LogInfo("检测到加工记忆入口，先执行本次加工。", "activity");
-            await ClickTextAsync(
-                    page,
-                    processing,
-                    "点击加工记忆",
-                    cancellationToken)
-                .ConfigureAwait(false);
-            return true;
-        }
-
-        var precision = FindSnowActionBandLine(page, "精密加工记忆");
-        if (precision is null)
-        {
+            LogSnowMemoryOnce(page, "precision-grey", "精密加工记忆按钮已变灰（材料耗尽），跳过点击。");
             return false;
         }
 
         state.SnowSeasonPhase = SnowSeasonPhase.PrecisionConfirmPending;
         MarkSnowInput(state);
-        page.Context.LogInfo("检测到精密加工记忆按钮，提交精密加工。", "activity");
-        await ClickTextAsync(
-                page,
-                precision,
-                "点击精密加工记忆",
-                cancellationToken)
+        page.Context.LogInfo($"检测到精密加工记忆按钮，点击精密加工（{precisionButton.Source}）。", "activity");
+        await ClickPointAsync(page, precisionButton.Point, "点击精密加工记忆", cancellationToken)
             .ConfigureAwait(false);
         return true;
     }
 
+    /// <summary>Python handle_go_to_memory_end (utils_chaos.py:1321)。</summary>
     private static async ValueTask<bool> HandleSnowMemoryEndAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
     {
+        // a1-a3 (utils_chaos.py:1325-1339)：右下区域 (0.740, 0.850)-(0.995, 0.980) 含「记忆之末」的文字框。
+        if (FindMemoryEndButtonLine(page) is { } box)
+        {
+            page.Context.LogInfo("检测到前往记忆之末按钮，点击进入。", "activity");
+            await ClickTextAsync(page, box, "前往记忆之末", cancellationToken)
+                .ConfigureAwait(false);
+            return true;
+        }
+
+        // a4-a6 (utils_chaos.py:1341-1348)：OCR 把按钮文字拆成几个框时，区域文字拼起来匹配，点固定位置。
+        if (HasMemoryEndRegionText(page))
+        {
+            page.Context.LogInfo("检测到前往记忆之末按钮（区域文本匹配），点击进入。", "activity");
+            await ClickPointAsync(page, MemoryEndFallbackPoint, "前往记忆之末（固定位置）", cancellationToken)
+                .ConfigureAwait(false);
+            return true;
+        }
+
+        // C# 原有行为：按钮不在 Python 区域时，全屏找「前往记忆之末」。
         var line = FindSnowLine(page, "前往记忆之末");
         if (line is null)
         {
             return false;
         }
 
-        page.Context.LogInfo("检测到前往记忆之末，按继续操作处理。", "activity");
+        page.Context.LogInfo("检测到前往记忆之末，点击进入。", "activity");
         await ClickTextAsync(page, line, "前往记忆之末", cancellationToken)
             .ConfigureAwait(false);
         return true;
@@ -1287,8 +1393,12 @@ public sealed partial class ChaosModeTask
         if (includeRefreshButtons)
         {
             var refreshLines = new List<OcrTextLine>();
+            // Python _find_memory_refresh_actions (utils_chaos.py:189-205) 的刷新关键字还有「刷新」
+            // （繁中「重新整理」），只在底部刷新区域内认，避免误认别处的「刷新」。
             foreach (var line in lines
-                         .Where(line => ContainsSnowText(page, line.Text, "重新搜索"))
+                         .Where(line => ContainsSnowText(page, line.Text, "重新搜索")
+                                        || (SnowMemoryRefreshRegion.Contains(line, page.Frame.Width, page.Frame.Height)
+                                            && IsSnowMemoryRefreshText(page, line.Text)))
                          .OrderBy(line => line.Region.X + (line.Region.Width / 2d)))
             {
                 var x = line.Region.X + (line.Region.Width / 2d);
@@ -1344,7 +1454,8 @@ public sealed partial class ChaosModeTask
                 null,
                 null,
                 null,
-                region));
+                region,
+                SnowMemoryDescription(page, regionLines)));
         }
 
         return fallback;
@@ -1364,6 +1475,22 @@ public sealed partial class ChaosModeTask
         return title is not null
             ? title.Text.Trim()
             : string.Concat(cardLines.Select(line => line.Text.Trim()));
+    }
+
+    /// <summary>
+    /// The card body (everything in the column except the title, refresh row and counters), top to
+    /// bottom. Python matches keywords against 卡名 +「：:」+ 描述 (utils_chaos.py:73, 259).
+    /// </summary>
+    private static string SnowMemoryDescription(
+        ChaosModePage page,
+        IReadOnlyList<OcrTextLine> cardLines)
+    {
+        var title = FindSnowMemoryCardTitleAnchor(page, cardLines);
+        return string.Concat(cardLines
+            .Where(line => !ReferenceEquals(line, title) && IsSnowMemoryCardBodyAnchorLine(page, line))
+            .OrderBy(line => line.Region.Y)
+            .ThenBy(line => line.Region.X)
+            .Select(line => line.Text.Trim()));
     }
 
     private static OcrTextLine? FindSnowMemoryCardClickAnchor(
@@ -1495,7 +1622,8 @@ public sealed partial class ChaosModeTask
                 refresh,
                 hasInlineCounter ? inlineRemaining : pairedCounter?.Remaining,
                 hasInlineCounter ? inlineLimit : pairedCounter?.Limit,
-                region));
+                region,
+                SnowMemoryDescription(page, cardLines)));
         }
 
         return candidates;
@@ -1586,34 +1714,7 @@ public sealed partial class ChaosModeTask
         return true;
     }
 
-    private const string SnowMemoryPositionMissKey = "snow-memory-position-miss";
     private const string SnowPrecisionCardConfirmMissKey = "snow-precision-card-confirm-miss";
-
-    /// <summary>
-    /// Reads the configured 1/2/3 position for the 加工记忆 card choice. Accepts the new Choice
-    /// value ("2"), a legacy one-item list (["2"]) and the raw JSON shape from an old profile.
-    /// </summary>
-    private static int? ReadSnowMemoryPosition(ChaosModePage page, string key)
-    {
-        var text = page.Context.Config.GetRawValue(key) switch
-        {
-            string value => value,
-            IEnumerable<string> values => values.FirstOrDefault(),
-            System.Text.Json.JsonElement element
-                when element.ValueKind == System.Text.Json.JsonValueKind.String
-                => element.GetString(),
-            System.Text.Json.JsonElement element
-                when element.ValueKind == System.Text.Json.JsonValueKind.Array
-                     && element.GetArrayLength() > 0
-                     && element[0].ValueKind == System.Text.Json.JsonValueKind.String
-                => element[0].GetString(),
-            _ => null
-        };
-
-        return int.TryParse(text?.Trim(), out var position) && position is >= 1 and <= 3
-            ? position - 1
-            : null;
-    }
 
     private static SnowMemoryCandidate? FindConfiguredSnowMemoryCandidate(
         ChaosModePage page,
@@ -1633,6 +1734,19 @@ public sealed partial class ChaosModeTask
                 var normalizedText = NormalizeSnowMatchText(candidate.OcrText);
                 if (normalizedText.Contains(normalizedPriority, StringComparison.Ordinal)
                     || ChaosCardRecognition.IsSubsequence(priority, candidate.OcrText))
+                {
+                    return candidate;
+                }
+            }
+
+            // Python is_subsequence(指定记忆卡牌, 卡名 +「：:」+ 描述) (utils_chaos.py:259)：卡名都没命中时
+            // 再连描述一起比。C# 先比卡名，避免短关键字在别的卡描述里凑成子序列；比较前去掉空白（Python 不去）。
+            var keyword = StripWhitespace(priority);
+            foreach (var candidate in candidates)
+            {
+                if (ChaosCardRecognition.IsSubsequence(
+                        keyword,
+                        StripWhitespace($"{candidate.OcrText}：:{candidate.Description}")))
                 {
                     return candidate;
                 }

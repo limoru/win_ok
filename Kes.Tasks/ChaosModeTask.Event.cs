@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using Automation.Core.Configuration;
 using Automation.Core.DeveloperTools;
+using Automation.Core.Dispatching;
 using Automation.Core.Targeting;
 using Automation.Core.Vision;
 
@@ -14,13 +15,53 @@ public sealed partial class ChaosModeTask
     private static readonly RelativeRegion EventOptionsRegion =
         new(0.198, 0.840, 0.803, 1.000);
 
-    // Python handle_event_task (utils.py:3610)：普通事件任务页面。
+    /// <summary>
+    /// Python recognize_event_options (utils.py:687-691) 的特征与阈值：event1–event10，
+    /// event9/event10 用 0.90。其余 Python 用 0.70，C# 保留原来的 0.80（有意差异）：
+    /// C# 的事件路由排在第 40 位（Python 是倒数第三个处理器），阈值放低会让其他页面底部的误识别抢走专用页面。
+    /// </summary>
+    private static readonly (string Name, double Threshold)[] EventOptionFeatureThresholds =
+    [
+        ("event1", 0.80), ("event2", 0.80), ("event3", 0.80), ("event4", 0.80), ("event5", 0.80),
+        ("event6", 0.80), ("event7", 0.80), ("event8", 0.80), ("event9", 0.90), ("event10", 0.90)
+    ];
+
+    // Python utils.py:4071-4079：任务奖励图标，没有时改找宝箱奖励图标。
+    private static readonly string[] EventTaskRewardFeatureNames = ["taskreward", "task_reward2", "taskreward3"];
+    private static readonly RelativeRegion EventTaskRewardRegion = new(0.434, 0.292, 0.979, 0.688);
+    private static readonly string[] EventTreasureRewardFeatureNames = ["treasure2", "treasure3"];
+    private static readonly RelativeRegion EventTreasureRewardRegion = new(0.350, 0.250, 0.950, 0.700);
+    private const double EventTreasureRewardThreshold = 0.75;
+
+    // Python utils.py:4208-4213：事件任务区域里的宝箱类图标。
+    private static readonly string[] EventTreasureFeatureNames =
+        ["treasure", "treasure2", "treasure3", "memoryshards", "data_of_light", "eyes"];
+    private static readonly RelativeRegion EventTreasureRegion = new(0.084, 0.121, 0.991, 0.762);
+    private const double EventTreasureThreshold = 0.7;
+
+    // Python utils.py:4152-4172：精密加工记忆 / 雕琢记忆事件。描述匹配是「连续包含」。
+    private static readonly string[] PrecisionMemoryLeaveKeywords = ["就此离开", "离开", "事件结束"];
+    private static readonly string[] PrecisionMemorySculptKeywords = ["雕琢记忆", "记忆雕琢", "精密加工"];
+
+    // Python utils.py:4237-4258：本局第一个节点之前的初始任务（「刷空档」的「移除2张」分支已按用户决定删除）。
+    private const string InitialCardEventKeyword = "传说卡牌";
+
+    // 「离开」「跳过」等已在 ChaosModeTask.cs 的中心 switch 里；
+    // 「雕琢记忆」「记忆雕琢」「精密加工」由批次 E 登记（ChaosModeTask.SnowMemory.cs），这里不重复登记。
+    [ChaosGameText]
+    private static readonly GameTextEntry[] EventTaskGameTexts =
+    [
+        new("就此离开", ["就此离开", "就此離開"]),
+        new("事件结束", ["事件结束", "事件結束"]),
+        new("传说卡牌", ["传说卡牌", "傳說卡牌"])
+    ];
+
+    // Python handle_event_task (utils.py:4065)：普通事件任务页面。
     private static async ValueTask<bool> HandleEventTaskAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
     {
-        var bottom = FindBoxAtPoint(page, 0.516, 0.971);
-        if (bottom is not null && Regex.IsMatch(bottom.Text, @"\d+/\d+"))
+        if (HasEventCounterAtBottom(page))
         {
             return false;
         }
@@ -47,22 +88,10 @@ public sealed partial class ChaosModeTask
             }
         }
 
-        var reward = FindFeatureOne(page, "taskreward");
-        if (reward is not null)
+        // Python utils.py:4071-4088：任务奖励图标（没有时找宝箱奖励图标），中心在范围内就优先点击。
+        if (await TryClickEventRewardIconAsync(page, cancellationToken).ConfigureAwait(false))
         {
-            var rewardX = reward.CenterX(page.Frame.Width);
-            var rewardY = reward.CenterY(page.Frame.Height);
-            if (rewardX is >= 0.437 and <= 0.902
-                && rewardY is >= 0.350 and <= 0.614)
-            {
-                await ClickPointAsync(
-                        page,
-                        new RelativePoint(rewardX, rewardY),
-                        "检测到任务奖励图标，优先点击",
-                        cancellationToken)
-                    .ConfigureAwait(false);
-                return true;
-            }
+            return true;
         }
 
         var options = RecognizeEventOptions(page);
@@ -119,6 +148,7 @@ public sealed partial class ChaosModeTask
             return false;
         }
 
+        // C# 增强（Python 没有）：宝库入口只点入口，内部交给 vault-interior-action（ERR-022）。
         var vaultEntry = selectable.FirstOrDefault(IsVaultEntryEventOption);
         if (vaultEntry is not null)
         {
@@ -138,6 +168,22 @@ public sealed partial class ChaosModeTask
                 "activity");
             await ClickFeatureAsync(page, check, "点击事件任务check特征", cancellationToken)
                 .ConfigureAwait(false);
+            return true;
+        }
+
+        // Python utils.py:4145-4183：精密加工记忆 / 雕琢记忆事件。
+        // 排在「已点过的选项」等待逻辑前面：从雕琢记忆页面回到事件页时，上次点的雕琢选项还在，
+        // 不提前判断就会一直等待而选不到「离开」。选中的正是已点过的选项时仍交给等待逻辑，避免第三次激活。
+        var precisionOption = FindPrecisionMemoryEventOption(page, selectable, out var leavingPrecision);
+        if (precisionOption is not null && !IsPendingEventOption(page, precisionOption))
+        {
+            page.Context.LogInfo(
+                leavingPrecision
+                    ? "已进入过精密加工记忆/雕琢记忆，选择「离开」结束事件。"
+                    : $"尚未进入过精密加工记忆，优先选择「{precisionOption.Description}」。",
+                "activity");
+            ClearPendingEventOption(page.State);
+            await ClickAndRememberEventOptionAsync(page, precisionOption, cancellationToken).ConfigureAwait(false);
             return true;
         }
 
@@ -175,7 +221,29 @@ public sealed partial class ChaosModeTask
             ClearPendingEventOption(page.State);
         }
 
-        var upperOption = selectable.FirstOrDefault(option => option.CenterY < 0.925);
+        // Python utils.py:4208-4224：事件任务区域里有宝箱类图标就优先点第 1 个（最上、最左）。
+        var treasure = FindEventTreasureFeature(page);
+        if (treasure is not null)
+        {
+            page.Context.LogInfo(
+                $"检测到事件任务区域中有{treasure.FeatureName}特征，相似度={treasure.Confidence:0.0000}，优先点击。",
+                "activity");
+            await ClickFeatureAsync(page, treasure, $"点击事件{treasure.FeatureName}图标", cancellationToken)
+                .ConfigureAwait(false);
+            return true;
+        }
+
+        // 批次 R（用户规则，Python 没有）：「移除卡牌列表」合计次数都删够后，含「删除 / 移除」的选项
+        // 本局下调到最后：还有别的可选项时不选它（偏上的选项、优先级、随机兜底都一样），只有没有别的才选。
+        // 只影响本局决策，不改「任务优先级」设定；「必选任务优先级」是用户明确填写的，不受影响。
+        var demoteRemovalOptions = IsRemovalQuotaExhausted(page)
+                                   && selectable.Any(option => IsRemovalEventOption(option.Description))
+                                   && selectable.Any(option => !IsRemovalEventOption(option.Description));
+
+        // Python utils.py:4226-4235：排在刷初始卡牌、拉黑和优先级前面。
+        var upperOption = selectable
+            .Where(option => !demoteRemovalOptions || !IsRemovalEventOption(option.Description))
+            .FirstOrDefault(option => option.CenterY < 0.925);
         if (upperOption is not null)
         {
             page.Context.LogInfo(
@@ -185,22 +253,35 @@ public sealed partial class ChaosModeTask
             return true;
         }
 
+        // Python utils.py:4237-4258：刷初始卡牌，只在本局第一个节点之前生效。
+        var initialNodeRule = ResolveInitialNodeEventRule(page);
+        if (initialNodeRule is { } rule)
+        {
+            await HandleInitialNodeEventAsync(page, selectable, rule.Keyword, rule.Purpose, cancellationToken)
+                .ConfigureAwait(false);
+            return true;
+        }
+
+        // C# 专有配置（Python 已删除）：命中即选，排在拉黑和装备/任务优先级之前。默认留空，留空时与 Python 一致。
         var chosen = FindByPriority(
             selectable,
-            page.Context.Config.GetStringList("必选任务优先级"));
+            page.Context.Config.GetStringList("必选任务优先级"),
+            out var mustPickKeyword);
         if (chosen is not null)
         {
             page.Context.LogInfo(
-                $"命中必选任务优先级 -> 描述: {chosen.Description}（忽略拉黑过滤）",
+                $"命中必选任务优先级「{mustPickKeyword}」-> 描述: {chosen.Description}（忽略拉黑过滤）",
                 "activity");
         }
 
         if (chosen is null)
         {
-            // The configured deletion quota is a hard cap: once it is used up, an event that
-            // offers to delete a card must not be preferred any more.
-            var removalQuotaUsed = GetRemovalQuotaExhausted(page);
-            if (removalQuotaUsed)
+            // Python utils.py:4261-4278：拉黑任务（子序列匹配），全部被拉黑时兜底用原列表。
+            selectable = FilterBlacklistedEventOptions(page, selectable);
+
+            // 批次 R：删卡选项下调到最后（见上面 demoteRemovalOptions）。排在拉黑之后：
+            // 拉黑是用户明确不要的选项，没被拉黑的删卡选项排在被拉黑的选项前面。
+            if (demoteRemovalOptions)
             {
                 var withoutRemoval = selectable
                     .Where(option => !IsRemovalEventOption(option.Description))
@@ -208,48 +289,21 @@ public sealed partial class ChaosModeTask
                 if (withoutRemoval.Count > 0 && withoutRemoval.Count < selectable.Count)
                 {
                     page.Context.LogInfo(
-                        $"删牌配额已用完，跳过含删除/移除的事件选项（{selectable.Count - withoutRemoval.Count} 个）。",
+                        $"「移除卡牌列表」本局已删够，含删除/移除的事件选项排到最后，本次不选（{selectable.Count - withoutRemoval.Count} 个）。",
                         "activity");
                     selectable = withoutRemoval;
                 }
             }
 
-            var blacklist = page.Context.Config.GetStringList("拉黑任务");
-            if (blacklist.Count > 0)
-            {
-                var filtered = selectable
-                    .Where(option => !blacklist.Any(keyword =>
-                        !string.IsNullOrWhiteSpace(keyword)
-                        && ChaosCardRecognition.IsSubsequence(keyword, option.Description)))
-                    .ToList();
-                if (filtered.Count < selectable.Count)
-                {
-                    page.Context.LogInfo(
-                        $"拉黑任务关键词: {string.Join('、', blacklist)}，过滤前{selectable.Count}个，过滤后{filtered.Count}个。");
-                }
-
-                if (filtered.Count == 0)
-                {
-                    page.Context.LogInfo("所有任务均被拉黑，兜底使用原列表。", "warning");
-                }
-                else
-                {
-                    selectable = filtered;
-                }
-            }
-
-            var equipmentPriority = new[]
-                {
-                    page.Context.Config.GetStringList("装备1号位优先级"),
-                    page.Context.Config.GetStringList("装备2号位优先级"),
-                    page.Context.Config.GetStringList("装备3号位优先级")
-                }
-                .SelectMany(values => values)
+            // Python utils.py:4280-4296：1、2、3 号位装备优先级 + 任务优先级，逐个关键词从左到右找选项。
+            // 装备优先级用实际生效的那份（_equipment_priority：已装独特装备时去掉其他号位的独特装备）。
+            var equipmentPriority = Enumerable.Range(0, 3)
+                .SelectMany(slot => EffectiveEquipmentPriority(page, slot))
                 .Concat(page.Context.Config.GetStringList("任务优先级"));
-            chosen = FindByPriority(selectable, equipmentPriority);
+            chosen = FindByPriority(selectable, equipmentPriority, out var priorityKeyword);
             if (chosen is not null)
             {
-                page.Context.LogInfo($"优先选择 -> 描述: {chosen.Description}", "activity");
+                page.Context.LogInfo($"优先选择「{priorityKeyword}」-> 描述: {chosen.Description}", "activity");
             }
         }
 
@@ -294,17 +348,236 @@ public sealed partial class ChaosModeTask
 
         if (chosen is null)
         {
+            // Python utils.py:4316-4321：random.choice。
             chosen = selectable.Count == 1
                 ? selectable[0]
-                : selectable[Random.Shared.Next(selectable.Count)];
+                : selectable[page.State.EventRandom.Next(selectable.Count)];
             page.Context.LogInfo(
-                $"未命中优先级描述，从{selectable.Count}个可选任务中选择: {chosen.Description}。",
+                $"未命中优先级描述，从{selectable.Count}个可选任务中随机选择: {chosen.Description}。",
                 "activity");
         }
 
         await ClickAndRememberEventOptionAsync(page, chosen, cancellationToken).ConfigureAwait(false);
         return true;
     }
+
+    /// <summary>
+    /// 只有奖励图标、没有事件选项的页面（Python 在倒数第三个处理器才会走到这里，所以排在 skip 之后）。
+    /// 只做 handle_event_task 的第一步（utils.py:4067-4088）：底部计数文字 → 奖励图标。
+    /// </summary>
+    private static async ValueTask<bool> HandleEventRewardIconOnlyAsync(
+        ChaosModePage page,
+        CancellationToken cancellationToken)
+    {
+        if (HasEventCounterAtBottom(page) || page.State.BattleEvent.IsTransitioning)
+        {
+            return false;
+        }
+
+        return await TryClickEventRewardIconAsync(page, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 有意差异（性能）：路由谓词每帧都要算，5 个奖励图标模板整帧约多 150 ms。只在刚选过事件选项、
+    /// 还没离开这个事件时（<see cref="ChaosRunState.PendingEventOptionKey"/> 非空）才找；
+    /// 「选项选完后场景里出现奖励图标」正是这种页面出现的时机。
+    /// </summary>
+    private static bool IsEventRewardIconOnlyPage(ChaosModePage page)
+        => !string.IsNullOrWhiteSpace(page.State.PendingEventOptionKey)
+           && !HasEventCounterAtBottom(page)
+           && FindEventRewardIcon(page) is not null;
+
+    /// <summary>Python utils.py:4067-4069：(0.516, 0.971) 处是「数字/数字」时不是事件页面。</summary>
+    private static bool HasEventCounterAtBottom(ChaosModePage page)
+        => FindBoxAtPoint(page, 0.516, 0.971) is { } bottom
+           && Regex.IsMatch(bottom.Text, @"\d+/\d+");
+
+    /// <summary>
+    /// Python utils.py:4071-4080：先在 (0.434, 0.292)-(0.979, 0.688) 找 taskreward / task_reward2 / taskreward3，
+    /// 一个都没有再在 (0.350, 0.250)-(0.950, 0.700) 找 treasure2 / treasure3（阈值 0.75）。返回第 1 个（最上、最左）。
+    /// </summary>
+    private static FeatureBox? FindEventRewardIcon(ChaosModePage page)
+    {
+        var rewards = FindEventTaskRewardIcons(page);
+        if (rewards.Count == 0)
+        {
+            rewards = SortTopLeft(EventTreasureRewardFeatureNames.SelectMany(name =>
+                FindFeatures(page, name, EventTreasureRewardRegion, EventTreasureRewardThreshold)));
+        }
+
+        return rewards.FirstOrDefault();
+    }
+
+    private static IReadOnlyList<FeatureBox> FindEventTaskRewardIcons(ChaosModePage page)
+        => SortTopLeft(EventTaskRewardFeatureNames.SelectMany(name =>
+            FindFeatures(page, name, EventTaskRewardRegion)));
+
+    /// <summary>Python utils.py:4081-4088：图标中心在 x 0.350–0.950、y 0.250–0.700 内才点击。</summary>
+    private static FeatureBox? FindClickableEventRewardIcon(ChaosModePage page)
+    {
+        var reward = FindEventRewardIcon(page);
+        if (reward is null)
+        {
+            return null;
+        }
+
+        var x = reward.CenterX(page.Frame.Width);
+        var y = reward.CenterY(page.Frame.Height);
+        return x is >= 0.350 and <= 0.950 && y is >= 0.250 and <= 0.700 ? reward : null;
+    }
+
+    private static async ValueTask<bool> TryClickEventRewardIconAsync(
+        ChaosModePage page,
+        CancellationToken cancellationToken)
+    {
+        var reward = FindClickableEventRewardIcon(page);
+        if (reward is null)
+        {
+            return false;
+        }
+
+        page.Context.LogInfo(
+            $"检测到任务奖励图标「{reward.FeatureName}」，相似度={reward.Confidence:0.0000}，优先点击。",
+            "activity");
+        await ClickFeatureAsync(page, reward, "点击任务奖励图标", cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>Python utils.py:4209-4215：宝箱类图标，阈值 0.7，返回第 1 个（最上、最左）。</summary>
+    private static FeatureBox? FindEventTreasureFeature(ChaosModePage page)
+        => SortTopLeft(EventTreasureFeatureNames.SelectMany(name =>
+                FindFeatures(page, name, EventTreasureRegion, EventTreasureThreshold)))
+            .FirstOrDefault();
+
+    /// <summary>ok-script find_feature 的结果顺序：先按上边，再按左边。</summary>
+    private static IReadOnlyList<FeatureBox> SortTopLeft(IEnumerable<FeatureBox> boxes)
+        => boxes.OrderBy(box => box.Y).ThenBy(box => box.X).ToArray();
+
+    /// <summary>
+    /// Python utils.py:4145-4183。已进入过（<see cref="ChaosRunState.PrecisionMemoryVisited"/>）时找第一个
+    /// 「就此离开 / 离开 / 事件结束」选项；没进入过时找第一个「雕琢记忆 / 记忆雕琢 / 精密加工」选项。
+    /// </summary>
+    private static EventOption? FindPrecisionMemoryEventOption(
+        ChaosModePage page,
+        IReadOnlyList<EventOption> options,
+        out bool leaving)
+    {
+        // PrecisionMemoryVisited 由雪季记忆加工页面（Python #21 / #34）写入。
+        leaving = page.State.PrecisionMemoryVisited;
+        var keywords = (leaving ? PrecisionMemoryLeaveKeywords : PrecisionMemorySculptKeywords)
+            .SelectMany(keyword => GameText(page, keyword))
+            .ToArray();
+        return options.FirstOrDefault(option =>
+            keywords.Any(keyword => option.Description.Contains(keyword, StringComparison.Ordinal)));
+    }
+
+    private static bool IsPendingEventOption(ChaosModePage page, EventOption option)
+        => !string.IsNullOrWhiteSpace(page.State.PendingEventOptionKey)
+           && string.Equals(
+               BuildEventOptionKey(option.Description),
+               page.State.PendingEventOptionKey,
+               StringComparison.Ordinal);
+
+    /// <summary>
+    /// Python utils.py:4237-4258。第一个节点之前（pass_final_boss_count = 0 且 node_count = 0）：
+    /// ⚙「刷初始卡牌」非空 → 找「传说卡牌」。
+    /// 有意差异（用户决定）：Python 的「刷空档」→ 找「移除2张」分支随「刷空档」功能删除。
+    /// </summary>
+    private static (string Keyword, string Purpose)? ResolveInitialNodeEventRule(ChaosModePage page)
+    {
+        var isInitialNode = page.State.PassFinalBossCount == 0 && page.State.NodeCount == 0;
+        if (!isInitialNode)
+        {
+            return null;
+        }
+
+        var initialCardName = (page.Context.GetTaskConfig("刷初始卡牌", string.Empty) ?? string.Empty).Trim();
+        return initialCardName.Length > 0
+            ? (InitialCardEventKeyword, $"刷初始卡牌「{initialCardName}」")
+            : null;
+    }
+
+    /// <summary>
+    /// Python handle_initial_node_task (utils.py:4186-4202)：选第一个描述包含目标文字的选项；
+    /// 找不到就点右上角菜单退出重开（菜单里的「逃脱」由 escape 路由凭逃脱指令点击）。
+    /// </summary>
+    private static async ValueTask HandleInitialNodeEventAsync(
+        ChaosModePage page,
+        IReadOnlyList<EventOption> options,
+        string keyword,
+        string purpose,
+        CancellationToken cancellationToken)
+    {
+        var forms = GameText(page, keyword);
+        var matched = options.FirstOrDefault(option =>
+            forms.Any(form => option.Description.Contains(form, StringComparison.Ordinal)));
+        if (matched is not null)
+        {
+            page.Context.LogInfo($"{purpose}：选择包含“{keyword}”的事件任务。", "activity");
+            await ClickAndRememberEventOptionAsync(page, matched, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        page.Context.LogInfo($"{purpose}：未找到包含“{keyword}”的事件任务，点击右上角菜单重新开始。", "activity");
+        await RequestEventMenuEscapeAsync(page, $"{purpose}未找到「{keyword}」", cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 点右上角菜单并下发逃脱指令：C# 的 escape 路由（Python #79 handle_escape）没有指令时只会点「取消」。
+    /// 统一走装备批次的 <see cref="RequestMenuEscapeAsync"/>。
+    /// </summary>
+    private static ValueTask RequestEventMenuEscapeAsync(
+        ChaosModePage page,
+        string reason,
+        CancellationToken cancellationToken)
+        => RequestMenuEscapeAsync(page, reason, cancellationToken);
+
+    /// <summary>
+    /// Python utils.py:4261-4278：去掉描述以任一拉黑词为子序列的选项，逐个记日志；全部被拉黑时兜底用原列表。
+    /// 空白拉黑项被忽略（有意差异：Python 的空字符串是任何描述的子序列，会让所有选项都算被拉黑而走兜底）。
+    /// </summary>
+    private static List<EventOption> FilterBlacklistedEventOptions(
+        ChaosModePage page,
+        List<EventOption> options)
+    {
+        var blacklist = page.Context.Config.GetStringList("拉黑任务");
+        if (blacklist.Count == 0)
+        {
+            return options;
+        }
+
+        var filtered = options
+            .Where(option => !blacklist.Any(keyword =>
+                !string.IsNullOrWhiteSpace(keyword)
+                && ChaosCardRecognition.IsSubsequence(keyword, option.Description)))
+            .ToList();
+        if (filtered.Count < options.Count)
+        {
+            page.Context.LogInfo(
+                $"拉黑任务关键词: {string.Join('、', blacklist)}，过滤前{options.Count}个，过滤后{filtered.Count}个。");
+            foreach (var option in options.Where(option => !filtered.Contains(option)))
+            {
+                page.Context.LogInfo($"  已拉黑: 描述: {option.Description}");
+            }
+        }
+
+        if (filtered.Count == 0)
+        {
+            page.Context.LogInfo("所有任务均被拉黑，兜底使用原列表。", "warning");
+            return options;
+        }
+
+        return filtered;
+    }
+
+    [ChaosFeatureRoutes("事件奖励图标")]
+    private static FrameRoute<ChaosModePage>[] 事件奖励图标FeatureRoutes() =>
+    [
+        // Python #83 handle_event_task 的第一步：只有奖励图标（treasure2 / treasure3）、没有事件选项的页面。
+        // 排在 skip（490，Python #82）之后、held-cards（500，Python #84）之前。
+        Route("event-task-reward-icon", 495, IsEventRewardIconOnlyPage, HandleEventRewardIconOnlyAsync)
+    ];
 
     private static FeatureBox? FindAttackEvent(ChaosModePage page)
         => FindFeatures(page, "attack_event", threshold: 0.95)
@@ -335,10 +608,21 @@ public sealed partial class ChaosModeTask
     {
         // Action identity must follow the business action, not OCR layout. A full-page
         // fingerprint changes when unrelated text jitters and would bypass every gate.
+        if (FindClickableEventRewardIcon(page) is not null)
+        {
+            return "event-task-reward";
+        }
+
         if (string.IsNullOrWhiteSpace(page.State.PendingEventOptionKey)
             && FindEventCheckFeature(page) is not null)
         {
             return "event-task-check";
+        }
+
+        // 同一事件页上相继点击的不同宝箱类图标各算一个动作，前一个不拦后一个。
+        if (FindEventTreasureFeature(page) is { } treasure)
+        {
+            return $"event-task-treasure:{treasure.FeatureName}@{treasure.CenterX(page.Frame.Width):0.00},{treasure.CenterY(page.Frame.Height):0.00}";
         }
 
         return "event-task-option";
@@ -354,9 +638,14 @@ public sealed partial class ChaosModeTask
 
     private static bool ContainsCjk(string value)
         => value.Any(character => character is >= '\u4e00' and <= '\u9fff');
+    /// <summary>
+    /// Python utils.py:4289-4296：逐个关键词（从前往后），每个关键词从左到右找描述以它为子序列的选项。
+    /// 空白关键词被跳过（有意差异：Python 的空字符串会直接选中最左边的选项）。
+    /// </summary>
     private static EventOption? FindByPriority(
         IReadOnlyList<EventOption> options,
-        IEnumerable<string> priorities)
+        IEnumerable<string> priorities,
+        out string matchedKeyword)
     {
         foreach (var keyword in priorities.Where(keyword => !string.IsNullOrWhiteSpace(keyword)))
         {
@@ -364,10 +653,12 @@ public sealed partial class ChaosModeTask
                 ChaosCardRecognition.IsSubsequence(keyword, option.Description));
             if (matched is not null)
             {
+                matchedKeyword = keyword;
                 return matched;
             }
         }
 
+        matchedKeyword = string.Empty;
         return null;
     }
 
@@ -419,15 +710,6 @@ public sealed partial class ChaosModeTask
         // 选中即完成两次点击（选中 + 确认），后续不再补点。
         page.State.PendingEventOptionAttempts = EventOptionConfirmAttempts;
         await ClickEventOptionTwiceAsync(page, option, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>True when the configured deletion quota has already been spent.</summary>
-    private static bool GetRemovalQuotaExhausted(ChaosModePage page)
-    {
-        var quota = page.Context.Config
-            .GetStringList("移除卡牌列表")
-            .Count(name => !string.IsNullOrWhiteSpace(name));
-        return quota > 0 && page.State.ShopRemovedCardCount >= quota;
     }
 
     private static bool IsRemovalEventOption(string description)

@@ -70,6 +70,26 @@ public sealed class TaskConfigReader
         return false;
     }
 
+    /// <summary>
+    /// 读取「名称 + 次数」列表（<see cref="TaskConfigValueKind.CountedList"/>）。旧方案里存的字符串列表按每项 1 次读；
+    /// 次数夹到 [1, schema 的 Maximum]。配置了但不是列表时返回空列表（与 <see cref="GetStringList"/> 一致）。
+    /// </summary>
+    public IReadOnlyList<CountedListItem> GetCountedList(string key)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        _options.TryGetValue(key, out var option);
+        if (_values.TryGetValue(key, out var configured))
+        {
+            return CountedListValue.TryRead(configured, out var items)
+                ? CountedListValue.Clamp(items, option?.Maximum)
+                : Array.Empty<CountedListItem>();
+        }
+
+        return option is not null && CountedListValue.TryRead(option.DefaultValue, out var defaults)
+            ? CountedListValue.Clamp(defaults, option.Maximum)
+            : Array.Empty<CountedListItem>();
+    }
+
     public bool Contains(string key)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
@@ -140,6 +160,14 @@ public sealed class TaskConfigReader
                 converted = (T)(object)stringList.ToArray();
                 return true;
             }
+
+            // 「名称 + 次数」列表按字符串列表读时只取名称。
+            if ((typeof(T) == typeof(string[]) || typeof(T) == typeof(IReadOnlyList<string>))
+                && value is IEnumerable<CountedListItem> counted)
+            {
+                converted = (T)(object)counted.Select(item => item.Name).ToArray();
+                return true;
+            }
         }
         catch (Exception exception) when (
             exception is InvalidCastException
@@ -185,9 +213,13 @@ public sealed class TaskConfigReader
                 && (typeof(T) == typeof(string[])
                     || typeof(T) == typeof(IReadOnlyList<string>)))
             {
-                var values = element.EnumerateArray()
-                    .Select(item => item.GetString() ?? string.Empty)
-                    .ToArray();
+                // 元素是 {"name","count"} 对象时（「名称 + 次数」列表）只取名称。
+                var values = element.EnumerateArray().Any(item => item.ValueKind == JsonValueKind.Object)
+                    && CountedListValue.TryRead(element, out var counted)
+                        ? counted.Select(item => item.Name).ToArray()
+                        : element.EnumerateArray()
+                            .Select(item => item.GetString() ?? string.Empty)
+                            .ToArray();
                 converted = (T)(object)values;
                 return true;
             }

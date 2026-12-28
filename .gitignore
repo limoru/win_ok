@@ -17,3 +17,7 @@ offline-sdk/
 
 tools/frame-bus-stats/*.png
 
+
+/models/
+tools/_wiki_tmp/
+

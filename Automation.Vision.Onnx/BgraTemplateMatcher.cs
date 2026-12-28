@@ -354,17 +354,20 @@ public static class BgraTemplateMatcher
         var peaks = new List<(double Score, int X, int Y)>();
         var rows = result.Rows;
         var columns = result.Cols;
+        // Read the score map once instead of one native At() call per pixel (and eight more per
+        // local-maximum check): same values, fewer interop calls.
+        var scores = ReadScores(result);
         for (var y = 0; y < rows; y++)
         {
             for (var x = 0; x < columns; x++)
             {
-                var score = result.At<float>(y, x);
+                var score = scores[(y * columns) + x];
                 if (float.IsNaN(score) || float.IsInfinity(score) || score < threshold)
                 {
                     continue;
                 }
 
-                if (!IsLocalMaximum(result, x, y, score))
+                if (!IsLocalMaximum(scores, rows, columns, x, y, score))
                 {
                     continue;
                 }
@@ -380,12 +383,12 @@ public static class BgraTemplateMatcher
             .ToArray();
     }
 
-    private static bool IsLocalMaximum(Mat result, int x, int y, double score)
+    private static bool IsLocalMaximum(float[] scores, int rows, int columns, int x, int y, double score)
     {
         for (var dy = -1; dy <= 1; dy++)
         {
             var ny = y + dy;
-            if (ny < 0 || ny >= result.Rows)
+            if (ny < 0 || ny >= rows)
             {
                 continue;
             }
@@ -393,12 +396,12 @@ public static class BgraTemplateMatcher
             for (var dx = -1; dx <= 1; dx++)
             {
                 var nx = x + dx;
-                if ((dx == 0 && dy == 0) || nx < 0 || nx >= result.Cols)
+                if ((dx == 0 && dy == 0) || nx < 0 || nx >= columns)
                 {
                     continue;
                 }
 
-                if (result.At<float>(ny, nx) > score)
+                if (scores[(ny * columns) + nx] > score)
                 {
                     return false;
                 }
@@ -408,6 +411,26 @@ public static class BgraTemplateMatcher
         return true;
     }
 
+    /// <summary>Copies a single-channel CV_32F MatchTemplate result into a row-major array.</summary>
+    private static float[] ReadScores(Mat result)
+    {
+        var rows = result.Rows;
+        var columns = result.Cols;
+        var scores = new float[rows * columns];
+        if (result.IsContinuous())
+        {
+            Marshal.Copy(result.Data, scores, 0, scores.Length);
+            return scores;
+        }
+
+        for (var row = 0; row < rows; row++)
+        {
+            Marshal.Copy(result.Ptr(row), scores, row * columns, columns);
+        }
+
+        return scores;
+    }
+
     private static TemplateMatchResult? RefineAt(
         Mat source,
         Mat template,
@@ -415,21 +438,36 @@ public static class BgraTemplateMatcher
         int centerY,
         double threshold)
     {
+        // Score the whole (2r+1)² neighbourhood with one MatchTemplate call on the window that
+        // covers it, instead of one call (plus two Mat allocations) per position: same positions,
+        // same CCoeffNormed formula, same scan order (row by row, first maximum wins). Full-screen
+        // searches spent most of their time here (24 peaks x 25 calls per scale).
+        var left = Math.Clamp(centerX - CoarseRefineRadius, 0, source.Width - template.Width);
+        var right = Math.Clamp(centerX + CoarseRefineRadius, 0, source.Width - template.Width);
+        var top = Math.Clamp(centerY - CoarseRefineRadius, 0, source.Height - template.Height);
+        var bottom = Math.Clamp(centerY + CoarseRefineRadius, 0, source.Height - template.Height);
+        using var window = new Mat(
+            source,
+            new Rect(left, top, right - left + template.Width, bottom - top + template.Height));
+        using var result = new Mat();
+        Cv2.MatchTemplate(window, template, result, TemplateMatchModes.CCoeffNormed);
+        var scores = ReadScores(result);
+        var rows = result.Rows;
+        var columns = result.Cols;
         var bestScore = double.NegativeInfinity;
         var bestX = centerX;
         var bestY = centerY;
-        for (var dy = -CoarseRefineRadius; dy <= CoarseRefineRadius; dy++)
+        for (var row = 0; row < rows; row++)
         {
-            for (var dx = -CoarseRefineRadius; dx <= CoarseRefineRadius; dx++)
+            for (var column = 0; column < columns; column++)
             {
-                var x = Math.Clamp(centerX + dx, 0, source.Width - template.Width);
-                var y = Math.Clamp(centerY + dy, 0, source.Height - template.Height);
-                var score = ScoreAt(source, template, x, y);
+                var value = scores[(row * columns) + column];
+                var score = float.IsNaN(value) || float.IsInfinity(value) ? double.NegativeInfinity : value;
                 if (score > bestScore)
                 {
                     bestScore = score;
-                    bestX = x;
-                    bestY = y;
+                    bestX = left + column;
+                    bestY = top + row;
                 }
             }
         }
@@ -439,17 +477,6 @@ public static class BgraTemplateMatcher
             : null;
     }
 
-    /// <summary>Exact normalized correlation for one window (same formula MatchTemplate uses).</summary>
-    private static double ScoreAt(Mat source, Mat template, int x, int y)
-    {
-        using var window = new Mat(
-            source,
-            new Rect(x, y, template.Width, template.Height));
-        using var result = new Mat();
-        Cv2.MatchTemplate(window, template, result, TemplateMatchModes.CCoeffNormed);
-        var score = result.At<float>(0, 0);
-        return float.IsNaN(score) || float.IsInfinity(score) ? double.NegativeInfinity : score;
-    }
 
     private static IReadOnlyList<TemplateMatchResult> SuppressOverlaps(
         IReadOnlyList<TemplateMatchResult> candidates,

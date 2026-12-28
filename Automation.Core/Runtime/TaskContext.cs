@@ -86,6 +86,12 @@ public sealed class TaskContext
     public T GetTaskConfig<T>(string key, T fallback)
         => Config.Get(key, fallback);
 
+    /// <summary>
+    /// 最后一次输入（点击、滑动、滚动、按键、文字）完成的时间；还没有输入过时为
+    /// <see cref="DateTimeOffset.MinValue"/>。
+    /// </summary>
+    public DateTimeOffset LastInputCompletedAt => GetMinimumNextFrameCapturedAt();
+
     public bool RequestStop(string reason)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);

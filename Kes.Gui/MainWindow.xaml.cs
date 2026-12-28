@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using Kes.Gui.ViewModels;
 using Kes.Gui.ViewModels.Tasks;
@@ -17,6 +18,7 @@ public partial class MainWindow : Window
         ViewModel = new MainWindowViewModel();
         DataContext = ViewModel;
         Loaded += OnLoaded;
+        Closing += OnClosing;
         Closed += OnClosed;
     }
 
@@ -102,6 +104,25 @@ public partial class MainWindow : Window
             return;
         }
 
+        OpenDeveloperPreviewWindow();
+    }
+
+    // 「截图标注」opens the 1:1 window even without a capture, so an image file, a decision
+    // snapshot or a saved annotation folder can be opened there.
+    private void DeveloperAnnotationButton_Click(object sender, RoutedEventArgs e)
+        => OpenDeveloperPreviewWindow();
+
+    private void OnClosing(object? sender, CancelEventArgs e)
+    {
+        if (_developerPreviewWindow is { IsVisible: true } previewWindow
+            && !previewWindow.ConfirmCloseWithUnsavedAnnotations())
+        {
+            e.Cancel = true;
+        }
+    }
+
+    private void OpenDeveloperPreviewWindow()
+    {
         if (_developerPreviewWindow is { IsVisible: true } existingWindow)
         {
             if (existingWindow.WindowState == WindowState.Minimized)

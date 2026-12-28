@@ -102,6 +102,7 @@ The script builds the solution and launches the WPF application through the `dot
 - Session creation, start/pause state, logs, and diagnostics export.
 - Initial Windows client-area capture: PrintWindow with client crop and BitBlt fallback, PNG export, developer coordinate readout, and a separate screenshot-sized 1:1 preview window.
 - Developer vision tools: rectangle annotation, crop preview/export, PP-OCRv5 text detection plus per-line ONNX recognition for the selected region, and OpenCV template lookup on the captured frame.
+- Screenshot annotation (「截图标注」) in the 1:1 preview: annotate the capture, a PNG, a decision snapshot or a saved annotation folder with named regions/points, save `original.png` + `annotated.png` + `annotations.json` under `<app dir>\diagnostics\annotations\`, and copy an AI-ready summary to the clipboard. Usage, file locations and JSON fields: [06-gui-design.md §3.4](./06-gui-design.md#34-截图标注).
 - Shared per-session frame source with a background capture loop, frame sequencing, wait-for-next-frame, first-frame timeout, and capture-error reporting.
 - Windows input dispatcher for background `PostMessage` and foreground `SendInput`, including pointer, swipe, keyboard, Unicode text, serialized operations, and button-release cleanup on cancellation.
 - Windows Graphics Capture (WGC) capture backend using `Windows.Graphics.Capture`, a free-threaded `Direct3D11CaptureFramePool`, and D3D11 staging-texture readback.

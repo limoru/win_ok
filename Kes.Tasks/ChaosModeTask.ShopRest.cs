@@ -16,12 +16,7 @@ public sealed partial class ChaosModeTask
 
     private const double ShopEntryPointY = 0.380;
 
-    /// <summary>刷新按钮（免费/付费共用同一块）的固定坐标。</summary>
-    private const double ShopRefreshPointX = 0.159;
-
-    private const double ShopRefreshPointY = 0.932;
-
-    /// <summary>付费刷新的安全上限（防止刷不动的页面无限刷）；真实停止条件是"刷新后商品没变"。</summary>
+    /// <summary>付费刷新的安全上限（防止剩余次数被误读时无限刷）；真实停止条件是剩余刷新次数 N/M ≤ 0。</summary>
     private const int MaxShopPaidRefreshesSafety = 20;
     private const string CopyMemberConfirmationFeature = "copymemberconfirm";
     private static readonly TimeSpan ShopEntryTransitionTimeout = TimeSpan.FromSeconds(10);
@@ -67,7 +62,9 @@ public sealed partial class ChaosModeTask
     private static readonly RelativeRegion RemoveButtonStateRegion = new(0.86, 0.88, 1.0, 0.99);
     private static readonly FeatureScaleRange RemoveButtonStateScales = new(0.90, 1.10, 0.05);
 
-    // Python handle_card_reward (utils.py:2193)：卡牌奖励页面按优先级选牌，未命中时刷新或跳过。
+    // Python handle_card_reward (utils.py:2352)：卡牌奖励页面。target 卡直接拿；本局第一个节点之前按
+    // ⚙「刷初始卡牌」刷（没刷到就退出重开）；否则按卡牌奖励优先级选，没命中时等刷新计数、刷新或跳过。
+    // C# 另外处理「获得卡牌」弹窗（Python 没有这个分支）。
     private static async ValueTask<bool> HandleCardRewardAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
@@ -79,7 +76,9 @@ public sealed partial class ChaosModeTask
         }
         var pageTitle = RegionText(page, new RelativeRegion(0.345, 0.012, 0.642, 0.141));
         var isGetCardPage = pageTitle.Contains("获得卡牌", StringComparison.Ordinal);
-        if (!pageTitle.Contains("卡牌奖励", StringComparison.Ordinal) && !isGetCardPage)
+        var isRewardPage = GameText(page, "卡牌奖励")
+            .Any(text => pageTitle.Contains(text, StringComparison.Ordinal));
+        if (!isRewardPage && !isGetCardPage)
         {
             return false;
         }
@@ -102,15 +101,77 @@ public sealed partial class ChaosModeTask
                     .ConfigureAwait(false);
             }
 
-            page.Context.LogInfo("卡牌奖励页面未识别到卡牌，等待重新识别并记录诊断。", "warning");
+            // Python 2360：返回 True，等下一帧再识别。C# 加上限（有意差异）：连续「识别失败等待轮数」
+            // 帧仍识别不到卡，才按原 C# 逻辑去点「跳过」，避免一张识别不出的奖励页卡死整局。
+            var cardMiss = page.State.IncrementRecognitionMiss(CardRewardCardsActionKey);
+            var waitRounds = GetActionRetryAfterFrames(page);
+            if (cardMiss < waitRounds)
+            {
+                page.Context.LogInfo(
+                    $"卡牌奖励页面未识别到卡牌，等待下一轮处理（{cardMiss}/{waitRounds}）。",
+                    "warning");
+                return true;
+            }
+
+            page.Context.LogInfo("卡牌奖励页面连续未识别到卡牌，按跳过处理并记录诊断。", "warning");
             return await SkipCardRewardAsync(page, cancellationToken, "卡牌奖励未识别到卡牌，点击跳过")
                 .ConfigureAwait(false);
         }
+
+        page.State.ResetRecognitionMiss(CardRewardCardsActionKey);
+
+        // Python 2364：有 target 标记的卡比优先级更优先，点完不等待。
+        var targetClicks = FindTargetCardClickPoints(page);
+        if (targetClicks.Count > 0)
+        {
+            var targetPoint = targetClicks[0];
+            page.State.ResetCardRewardRetry();
+            page.Context.LogInfo(
+                $"卡牌奖励页面: 检测到target卡牌，点击位置({targetPoint.X:0.000}, {targetPoint.Y:0.000})",
+                "activity");
+            await ClickPointAsync(page, targetPoint, "选择 target 奖励卡牌", cancellationToken)
+                .ConfigureAwait(false);
+            return true;
+        }
+
         var priority = GetCardRewardPriority(page);
+
+        // Python 2376-2399：⚙「刷初始卡牌」非空且本局还在第一个节点之前，只认这张卡（包含即可，
+        // 不看编辑距离）；没刷到就点右上角菜单，由逃脱页面（#79 handle_escape）退出重开。
+        var initialCardName = GetInitialCardName(page);
+        if (!isGetCardPage && initialCardName.Length > 0 && IsInitialNode(page))
+        {
+            page.State.ResetCardRewardRetry();
+            var initialCard = cards.FirstOrDefault(card =>
+                card.Name.Contains(initialCardName, StringComparison.Ordinal));
+            if (initialCard is not null)
+            {
+                page.Context.LogInfo($"刷初始卡牌命中「{initialCardName}」，点击该卡牌", "activity");
+                await ClickPointAsync(
+                        page,
+                        new RelativePoint(initialCard.X, initialCard.Y),
+                        $"刷初始卡牌「{initialCard.Name}」",
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                return true;
+            }
+
+            page.Context.LogInfo($"刷初始卡牌未找到「{initialCardName}」，点击ESC重新开始", "activity");
+            // C# 的逃脱页只有收到逃脱指令才点「逃脱」，否则点「取消」返回，所以这里先下发指令。
+            page.Commands.Dispatch(new EscapeCommand(
+                $"刷初始卡牌未找到「{initialCardName}」",
+                DateTimeOffset.Now));
+            await ClickPointAsync(page, EscapeMenuPoint, "刷初始卡牌未命中，打开菜单重新开始", cancellationToken)
+                .ConfigureAwait(false);
+            return true;
+        }
+
         if (priority.All(string.IsNullOrWhiteSpace) && !isGetCardPage)
         {
             // The reward list is empty: the user's rule is to accept nothing at all, so every
             // reward card is skipped instead of silently taking the first one.
+            // 与 Python 的差异：Python 列表为空时仍会先点刷新计数再跳过，结果同样是不拿卡。
+            page.State.ResetCardRewardRetry();
             page.Context.LogInfo(
                 "奖励页卡牌列表为空，按规则跳过本次奖励卡。",
                 "activity");
@@ -120,29 +181,19 @@ public sealed partial class ChaosModeTask
                     "奖励页卡牌列表为空，点击跳过")
                 .ConfigureAwait(false);
         }
-        ChaosCardInfo? chosenCard = null;
-        string? matchedPriority = null;
-        foreach (var card in cards)
-        {
-            matchedPriority = ChaosShopLogic.MatchCardPriority(card.Name, priority);
-            if (matchedPriority is null)
-            {
-                continue;
-            }
 
-            chosenCard = card;
-            break;
-        }
-
-        if (chosenCard is not null)
+        // Python 2402-2416：逐个优先级名找卡名包含它且编辑距离 ≤ 1 的卡（取最左边的）。
+        var choice = ChaosCardFlowLogic.ChooseRewardCard(cards, priority);
+        if (choice is { } chosen)
         {
+            page.State.ResetCardRewardRetry();
             page.Context.LogInfo(
-                $"卡牌奖励页面命中优先级「{matchedPriority}」，选择「{chosenCard.Name}」",
+                $"按优先级选择卡牌: {chosen.Card.Name}（配置: {chosen.Priority}）",
                 "activity");
             await ClickPointAsync(
                     page,
-                    new RelativePoint(chosenCard.X, chosenCard.Y),
-                    "选择卡牌奖励",
+                    new RelativePoint(chosen.Card.X, chosen.Card.Y),
+                    $"卡牌奖励页面触发选卡事件，点击「{chosen.Card.Name}」",
                     cancellationToken)
                 .ConfigureAwait(false);
             return true;
@@ -157,25 +208,75 @@ public sealed partial class ChaosModeTask
                 .ConfigureAwait(false);
         }
 
-        var refreshBoxes = FindOcrBoxes(page, new RelativeRegion(0.105, 0.764, 0.903, 0.851))
-            .Where(line =>
+        // Python 2418-2467（h.handle_card_reward.2）：每张卡下方一个「n/3」刷新计数。最多检查 3 次，
+        // 中间等刷新计数都显示出来（Python sleep 1 秒重新 OCR；C# 等下一帧，下一帧整页重新判断）。
+        if (page.FrameSequence - page.State.CardRewardRetryFrameSequence > CardRetryMaxGapFrames)
+        {
+            page.State.ResetCardRewardRetry();
+        }
+
+        var refreshBoxes = new List<OcrTextLine>();
+        var hasRefreshCounter = false;
+        foreach (var line in FindOcrBoxes(page, CardRewardRefreshRegion))
+        {
+            if (!ChaosCardFlowLogic.TryParseRefreshCounter(line.Text, out var remaining))
             {
-                var match = Regex.Match(line.Text.Trim(), @"^(\d)\s*/\s*3$");
-                return match.Success && int.TryParse(match.Groups[1].Value, out var remaining) && remaining > 0;
-            })
-            .ToArray();
-        if (refreshBoxes.Length > 0)
+                continue;
+            }
+
+            hasRefreshCounter = true;
+            if (remaining != 0)
+            {
+                refreshBoxes.Add(line);
+            }
+        }
+
+        var attempt = page.State.CardRewardRetryAttempt;
+        while (true)
+        {
+            if (refreshBoxes.Count >= 3 || (!hasRefreshCounter && attempt >= 1))
+            {
+                break;
+            }
+
+            if (attempt < 2 && (hasRefreshCounter || cards.Count < 3))
+            {
+                page.State.CardRewardRetryAttempt = attempt + 1;
+                page.State.CardRewardRetryFrameSequence = page.FrameSequence;
+                page.Context.LogInfo(
+                    $"卡牌奖励页面未命中优先级，刷新计数未全部显示（可点 {refreshBoxes.Count} 个），"
+                    + $"等待下一帧重新识别（第{attempt + 1}/2次）。",
+                    "activity");
+                return true;
+            }
+
+            if (attempt >= 2)
+            {
+                break;
+            }
+
+            // Python：这一次不重新 OCR，直接用同一份结果做下一次检查。
+            attempt++;
+        }
+
+        page.State.ResetCardRewardRetry();
+        if (refreshBoxes.Count > 0)
         {
             foreach (var refreshBox in refreshBoxes)
             {
-                await ClickTextAsync(page, refreshBox, "卡牌奖励未命中优先级，点击刷新", cancellationToken)
+                await ClickTextAsync(
+                        page,
+                        refreshBox,
+                        $"卡牌奖励页面未命中优先级卡牌，点击刷新次数「{refreshBox.Text.Trim()}」刷新卡牌",
+                        cancellationToken)
                     .ConfigureAwait(false);
             }
 
             return true;
         }
 
-        return await SkipCardRewardAsync(page, cancellationToken, "卡牌奖励未命中优先级，点击跳过")
+        page.Context.LogInfo("未命中优先级卡牌，跳过非优先级卡牌", "activity");
+        return await SkipCardRewardAsync(page, cancellationToken, "卡牌奖励页面触发跳过事件，点击「跳过」")
             .ConfigureAwait(false);
     }
 
@@ -244,7 +345,7 @@ public sealed partial class ChaosModeTask
             .ConfigureAwait(false);
         return false;
     }
-    // Python handle_card_assign (utils.py:5500)：普通卡牌分配和商店购买卡牌。
+    // Python handle_card_assign (utils.py:6327)：普通卡牌分配和商店购买卡牌（h.handle_card_assign 1/2、2/2）。
     private static async ValueTask<bool> HandleCardAssignAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
@@ -383,8 +484,12 @@ public sealed partial class ChaosModeTask
             }
         }
 
+        // Python 6416-6426：奖励优先级 =「刷初始卡牌」+ 卡牌奖励优先级（C#「奖励页卡牌列表」），
+        // 但「能不能刷新」只看卡牌奖励优先级本身有没有非空项。
         var rewardPriority = GetCardRewardPriority(page);
-        var hasRewardPriority = rewardPriority.Any(name => !string.IsNullOrWhiteSpace(name));
+        var hasRewardPriority = page.Context.Config
+            .GetStringList(ChaosModeConfigSchema.RewardPageCardListKey)
+            .Any(name => !string.IsNullOrWhiteSpace(name));
         // A card the season flow just picked (its OCR name was recorded there) is a season card
         // even if its name does not start with 记忆. 通用奖励 never comes through that path.
         var seasonCardName = page.State.SnowSelectedMemoryName;
@@ -396,9 +501,13 @@ public sealed partial class ChaosModeTask
                                  || cardName.StartsWith("记忆：", StringComparison.Ordinal)
                                  || cardName.StartsWith("記憶：", StringComparison.Ordinal)
                                  || cardName.StartsWith("记忆:", StringComparison.Ordinal);
+        // Python 6449：卡名含「记忆」时不做白色跳过按钮判断，直接分配（雪季记忆卡没有可读的跳过）。
+        var nameHasMemory = GameText(page, "记忆")
+            .Any(text => cardName.Contains(text, StringComparison.Ordinal));
 
         // Rule: a card that is not named in 奖励页卡牌列表 is never accepted, on any page.
         // 通用奖励 with an empty list therefore means "accept nothing".
+        // 有意差异：赛季流程刚选的记忆卡（isSeasonMemoryCard）直接分配，不刷新 / 跳过。
         if (!isSeasonMemoryCard
             && ChaosShopLogic.MatchCardPriority(cardName, rewardPriority) is null)
         {
@@ -427,29 +536,51 @@ public sealed partial class ChaosModeTask
                 return true;
             }
 
-            // The assignment page always carries a 跳过 button; a miss is an OCR miss, not a
-            // missing button. Retry the recognition once, then fall back to its fixed position
-            // so the card is refused instead of assigned.
-            var skipMisses = page.State.GetRecognitionMissCount(CardAssignmentSkipActionKey);
-            if (skipMisses < 1)
+            if (nameHasMemory)
             {
-                page.State.IncrementRecognitionMiss(CardAssignmentSkipActionKey);
-                page.Context.LogInfo(
-                    "未识别到跳过按钮，下一帧重新识别（不分配列表外的卡）。",
-                    "warning");
+                // Python 6449：卡名含「记忆」不看白色跳过按钮，落到（2/2）照样分配。
+                page.Context.LogInfo($"卡牌「{cardName}」含「记忆」且没有可用的刷新 / 跳过，继续分配", "activity");
+            }
+            else if (HasWhiteAssignSkipButton(page.Frame))
+            {
+                // Python 6455：OCR 没读到字、但 (0.64, 0.91)-(0.76, 0.95) 是白色按钮，点固定坐标跳过。
+                page.State.ResetRecognitionMiss(CardAssignmentSkipActionKey);
+                page.Context.LogInfo("无可用刷新或刷新次数且检测到白色跳过按钮，点击跳过固定坐标", "activity");
+                await ClickPointAsync(
+                        page,
+                        CardAssignWhiteSkipPoint,
+                        "分配页白色跳过按钮",
+                        cancellationToken)
+                    .ConfigureAwait(false);
                 return true;
             }
+            else
+            {
+                // 有意差异：Python 这里会把列表外的卡分给主战员；C# 保留「列表外的卡不分配」规则。
+                // The assignment page always carries a 跳过 button; a miss is an OCR miss, not a
+                // missing button. Retry the recognition once, then fall back to its fixed position
+                // so the card is refused instead of assigned.
+                var skipMisses = page.State.GetRecognitionMissCount(CardAssignmentSkipActionKey);
+                if (skipMisses < 1)
+                {
+                    page.State.IncrementRecognitionMiss(CardAssignmentSkipActionKey);
+                    page.Context.LogInfo(
+                        "未识别到跳过按钮，下一帧重新识别（不分配列表外的卡）。",
+                        "warning");
+                    return true;
+                }
 
-            page.Context.LogInfo(
-                "仍未识别到跳过按钮，按固定位置点击跳过（分配页必有跳过）。",
-                "warning");
-            await ClickPointAsync(
-                    page,
-                    CardAssignmentSkipPoint,
-                    "分配页跳过（固定位置）",
-                    cancellationToken)
-                .ConfigureAwait(false);
-            return true;
+                page.Context.LogInfo(
+                    "仍未识别到跳过按钮，按固定位置点击跳过（分配页必有跳过）。",
+                    "warning");
+                await ClickPointAsync(
+                        page,
+                        CardAssignmentSkipPoint,
+                        "分配页跳过（固定位置）",
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                return true;
+            }
         }
         else
         {
@@ -488,11 +619,13 @@ public sealed partial class ChaosModeTask
         }
         page.State.ResetRecognitionMiss("card-assign-member");
 
+        // Python _find_target_member_index 默认特征 target_member_small（原 C# 用 target_member_tiny，
+        // 其模板截取位置 x≈0.66 不在这页的头像区域 (0.484–0.652) 里）。
         var targetMemberIndex = FindTargetMemberIndex(
             page,
             memberTags,
             new RelativeRegion(0.484, 0.169, 0.652, 0.858),
-            "target_member_tiny");
+            "target_member_small");
         var availableMembers = new List<(int Index, OcrTextLine Tag)>();
         for (var index = 0; index < memberTags.Count; index++)
         {
@@ -556,6 +689,19 @@ public sealed partial class ChaosModeTask
             return true;
         }
 
+        // Python 6530-6536：分给刷存档主战员时把这张卡记进 member_status.deck（卡名优先用命中的优先级名）。
+        // 卡厄思模式一定配置了「刷存档主战员」，所以 Python「没有这个键且选第 1 号」那半句不会成立。
+        if (targetMemberIndex is not null && chosen.Index == targetMemberIndex.Value)
+        {
+            var deckName = ChaosShopLogic.MatchCardPriority(cardName, rewardPriority) ?? cardName;
+            page.State.MemberDeckCards[deckName] = cardDescription;
+            page.Context.LogInfo($"优先选择刷存档主战员（第{chosen.Index + 1}号）接受卡牌「{deckName}」", "activity");
+        }
+        else
+        {
+            page.Context.LogInfo($"优先选择第{chosen.Index + 1}号主战员接受卡牌", "activity");
+        }
+
         var clickY = (chosen.Tag.Region.Y + (chosen.Tag.Region.Height / 2d)) / page.Frame.Height;
         page.State.ResetRecognitionMiss(CardAssignmentSkipActionKey);
         await ClickPointAsync(
@@ -578,7 +724,9 @@ public sealed partial class ChaosModeTask
         return true;
     }
 
-    // Python handle_shop (utils.py:4853)：普通德朗商店购买、免费刷新和删牌入口。
+    // Python handle_shop (utils.py:5402)：德朗商店。未开启「刷装备刻印」时的顺序：
+    // 先花信用点删卡 → 按配置买卡牌或装备 → 免费刷新 → 按「商店付费刷新信用点下限」付费刷新。
+    // 开启「刷装备刻印」时：按刻印角标找刻印装备 → 免费/付费刷新 → 最后才删卡（ChaosModeTask.Engraving.cs）。
     private static async ValueTask<bool> HandleShopAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
@@ -588,6 +736,7 @@ public sealed partial class ChaosModeTask
         var soldOutBox = FindBoxAtPoint(page, 0.727, 0.286);
         var hasRemoveCard = removeCardBox is not null && ContainsAny(page, removeCardBox, "移除卡牌");
         var soldOut = soldOutBox is not null && ContainsAny(page, soldOutBox, "售");
+        // utils.py:5410：认页面（「移除卡牌」或售罄标记）。
         if (!hasRemoveCard && !soldOut)
         {
             return false;
@@ -611,6 +760,9 @@ public sealed partial class ChaosModeTask
                 DecisionSnapshotCatalog.ShopReasonId,
                 cancellationToken: cancellationToken)
             .ConfigureAwait(false);
+
+        // utils.py:5412-5416：删卡入口；售罄时清 shop 标记并去掉入口。
+        var removalEntry = hasRemoveCard ? removeCardBox : null;
         if (soldOut)
         {
             if (logShopDetails)
@@ -619,14 +771,42 @@ public sealed partial class ChaosModeTask
             }
 
             page.State.Shop = false;
-            hasRemoveCard = false;
+            removalEntry = null;
         }
 
+        // utils.py:5417-5423 _shop_removal_block_reason：「刷装备刻印」和「刻印专业模式」都开启时，
+        // 「商店删卡信用点下限」≤ 0 或当前信用点没超过它，就把删卡入口置空（跳过「移除卡牌」）。
+        var engravingEnabled = IsEquipmentEngravingEnabled(page);
+        if (removalEntry is not null)
+        {
+            var removalBlockReason = ShopRemovalBlockReason(page);
+            if (removalBlockReason.Length > 0)
+            {
+                LogShopDecision(page, logShopDetails, $"德朗商店: {removalBlockReason}，跳过「移除卡牌」");
+                removalEntry = null;
+            }
+        }
+
+        // utils.py:5430 defer_remove_card：「刷装备刻印」开启时删卡推迟到货架和刷新都处理完之后（HandleEngravingShopTailAsync）。
+        var deferRemoveCard = removalEntry is not null && engravingEnabled;
+        // utils.py:5433：非刻印规则下先花信用点删卡。
+        if (removalEntry is not null
+            && !deferRemoveCard
+            && await TryRemoveShopCardAsync(page, removalEntry, logShopDetails, cancellationToken)
+                .ConfigureAwait(false))
+        {
+            return true;
+        }
+
+        // utils.py:5437
         var currentCredit = GetCurrentCredit(page);
         if (logShopDetails)
         {
             page.Context.LogInfo($"德朗商店挑选商品: 当前信用点={currentCredit}");
         }
+
+        // utils.py:5439-5448 engraving_credit_floor：购买页用同一个下限取消，这里提前过滤，避免「点开 → 取消 → 再点开」。
+        var engravingCreditFloor = engravingEnabled ? EngravingCreditFloor(page) : 0;
         var routeRegion = new RelativeRegion(0.019, 0.761, 0.979, 0.890);
         var creditIcons = FindFeatures(page, "credit_icon", routeRegion).OrderBy(box => box.X).ToArray();
         var cardTypeFeatures = new List<FeatureBox>();
@@ -638,20 +818,51 @@ public sealed partial class ChaosModeTask
                 new RelativeRegion(0.032, 0.669, 0.968, 0.799)));
         }
 
-        var stockSignature = new System.Text.StringBuilder();
         var cardIndexes = ChaosShopLogic.BindCardTypeIndexes(
             creditIcons,
             cardTypeFeatures,
             page.Frame.Width,
             page.Frame.Height);
         var cardPriority = GetCardRewardPriority(page);
-        var equipmentPriorities = new[]
-        {
+        // utils.py:5488 _equipment_priority：已在其他装备位装着独特装备时，本位优先级里的独特装备跳过。
+        IReadOnlyList<IReadOnlyList<string>> rawEquipmentPriorities =
+        [
             page.Context.Config.GetStringList("装备1号位优先级"),
             page.Context.Config.GetStringList("装备2号位优先级"),
             page.Context.Config.GetStringList("装备3号位优先级")
-        };
+        ];
+        var equipmentCatalog = ChaosEquipmentCatalog.Default;
+        var equipmentPriorities = Enumerable.Range(0, 3)
+            .Select(slot => ChaosShopLogic.EffectiveEquipmentPriority(
+                slot,
+                rawEquipmentPriorities,
+                page.State.EquipmentNames,
+                page.State.EquipmentQualities,
+                equipmentCatalog))
+            .ToArray();
 
+        // utils.py:5490-5579 r.shop-badges：三个装备位状态（记录的名称、描述、生效优先级）、⚙「装备刻印优先级」、
+        // 目标刻印的光/暗类型，以及「刷装备刻印」开启且有信用点图标时的刻印角标检测。
+        var engravingKeywords = EngravingKeywords(page);
+        IReadOnlyList<(string Name, string Description, IReadOnlyList<string> TargetNames)> slotStates = Enumerable
+            .Range(0, 3)
+            .Select(slot => (
+                slot < page.State.EquipmentNames.Count ? page.State.EquipmentNames[slot] : string.Empty,
+                slot < page.State.EquipmentDescriptions.Count ? page.State.EquipmentDescriptions[slot] : string.Empty,
+                equipmentPriorities[slot]))
+            .ToArray();
+        var engravingTypeCandidates = engravingEnabled
+            ? ChaosEngravingLogic.EngravingTypesForKeywords(engravingKeywords)
+            : new HashSet<string>(StringComparer.Ordinal);
+        var badgeDetection = ChaosShopBadgeDetection.Empty;
+        if (engravingEnabled && creditIcons.Length > 0)
+        {
+            badgeDetection = DetectShopEngravingBadges(page, creditIcons);
+            LogShopBadgeDetection(page, badgeDetection, engravingTypeCandidates, engravingKeywords, logShopDetails);
+        }
+
+        // utils.py:5582-5597：逐个信用点图标读名称和价格。
+        var shopItems = new List<(int Index, double IconX, double IconY, string Name, int? Price)>(creditIcons.Length);
         for (var index = 0; index < creditIcons.Length; index++)
         {
             var icon = creditIcons[index];
@@ -664,140 +875,219 @@ public sealed partial class ChaosModeTask
                     Math.Clamp(iconY - 0.247, 0, 1),
                     Math.Clamp(iconX + 0.120, 0, 1),
                     Math.Clamp(iconY - 0.105, 0, 1))).Trim();
-            var priceBox = FindBoxAtPoint(page, iconX + 0.099, iconY - 0.001);
-            var price = priceBox is null ? null : ParseDiscountedPrice(priceBox.Text);
-            var priceEvidence = priceBox?.Text ?? string.Empty;
+            var price = FindShopPrice(page, iconX, iconY, out var priceEvidence);
             if (price is null)
             {
-                price = FindShopPrice(page, iconX, iconY, out priceEvidence);
-                if (price is null)
-                {
-                    page.Context.LogDebug(
-                        $"德朗商店第{index + 1}个商品价格未识别：锚点=({iconX:0.000},{iconY:0.000})，区域原文={priceEvidence}。");
-                }
+                page.Context.LogDebug(
+                    $"德朗商店第{index + 1}个商品价格未识别：锚点=({iconX:0.000},{iconY:0.000})，原文={priceEvidence}。");
             }
+
+            shopItems.Add((index, iconX, iconY, itemName, price));
+        }
+
+        // utils.py:5599-5612：货架签名变了（≥ 2 个商品不同或商品数变了）就重置本页记录。
+        var shelfSignature = ChaosShopLogic.BuildShelfSignature(
+            shopItems.Select(item => (item.Index, item.Name, item.Price)).ToArray());
+        if (ChaosShopLogic.IsShelfChanged(page.State.ShopPageSignature, shelfSignature))
+        {
+            page.State.ResetShopShelf(shelfSignature);
+        }
+
+        var inspectedItems = page.State.ShopInspectedItems;
+        var clickAttempts = page.State.ShopClickAttempts;
+        var unaffordableItems = new List<string>();
+        foreach (var (index, iconX, iconY, itemName, price) in shopItems)
+        {
             var isCard = cardIndexes.Contains(index);
             var itemType = isCard ? "卡牌" : "装备";
             if (logShopDetails)
             {
-                page.Context.LogInfo($"德朗商店第{index + 1}个商品: 类型={itemType}，名称=「{itemName}」，价格={price?.ToString() ?? "未识别"}");
+                page.Context.LogInfo(
+                    $"德朗商店第{index + 1}个商品: 类型={itemType}，名称=「{itemName}」，价格={price?.ToString() ?? "未识别"}");
             }
 
-            stockSignature.Append(itemName).Append(':').Append(price?.ToString() ?? "?").Append('|');
-            if (itemName.Length == 0 || price is null || price.Value >= currentCredit)
+            // utils.py:5619
+            if (itemName.Length == 0 || price is null)
+            {
+                continue;
+            }
+
+            // utils.py:5622-5697：刻印模式（是装备且「刷装备刻印」开启）下的逐件预筛选——信用点低于刻印购买下限、
+            // 没有角标（例外：只差目标名的装备位、分数在边界区间）、角标类型确定不符、本货架周期已拒绝，都跳过。
+            var engravingMode = !isCard && engravingEnabled;
+            if (engravingMode
+                && !PassesShopEngravingFilter(
+                    page,
+                    index,
+                    itemName,
+                    price.Value,
+                    currentCredit,
+                    engravingCreditFloor,
+                    badgeDetection,
+                    engravingTypeCandidates,
+                    slotStates,
+                    engravingKeywords,
+                    logShopDetails))
             {
                 continue;
             }
 
             string? matchedName;
+            var itemKey = ChaosRunState.ShopItemKey(index, itemName);
             if (isCard)
             {
+                // utils.py:5699 r.neutral-cards：本局中立牌达到 3 张就跳过商店卡牌。
                 if (ChaosShopLogic.IsNeutralLimitReached(page.State.NeutralCardCount))
                 {
-                    page.Context.LogInfo("本局中立牌已达到3张上限，跳过商店卡牌", "activity");
+                    if (logShopDetails)
+                    {
+                        page.Context.LogInfo(
+                            $"本局已获得{page.State.NeutralCardCount}张中立牌，达到固定上限{ChaosShopLogic.NeutralCardLimit}张，跳过商店卡牌",
+                            "activity");
+                    }
+
                     continue;
                 }
 
+                // utils.py:5709
                 matchedName = ChaosShopLogic.MatchCardPriority(itemName, cardPriority);
             }
             else
             {
-                matchedName = null;
-                foreach (var priority in equipmentPriorities)
+                // utils.py:5716：本页已检查过或已点开 ≥ 2 次的装备不再点。
+                if (inspectedItems.Contains(itemKey) || clickAttempts.GetValueOrDefault(itemKey) >= 2)
                 {
-                    var matched = ChaosEquipmentLogic.MatchEquipmentName(itemName, priority);
-                    if (matched.Rank is not null)
+                    if (logShopDetails)
                     {
-                        matchedName = matched.Name;
-                        break;
+                        page.Context.LogInfo($"德朗商店: 装备「{itemName}」本页已检查并跳过，不再重复点击");
+                    }
+
+                    continue;
+                }
+
+                // utils.py:5719 _shop_unique_block_reason
+                var uniqueBlockReason = ChaosShopLogic.ShopUniqueBlockReason(
+                    itemName,
+                    rawEquipmentPriorities,
+                    page.State.EquipmentNames,
+                    page.State.EquipmentQualities,
+                    equipmentCatalog);
+                if (uniqueBlockReason.Length > 0)
+                {
+                    if (logShopDetails)
+                    {
+                        page.Context.LogInfo($"德朗商店: 装备「{itemName}」是独特装备，{uniqueBlockReason}，跳过");
+                    }
+
+                    continue;
+                }
+
+                // utils.py:5725：刻印模式下货架上看不到刻印描述，不按名字过滤，买得起就点开，交给购买页按刻印判定。
+                // utils.py:5731：否则依次在 1、2、3 号位优先级里匹配。
+                matchedName = null;
+                if (engravingMode)
+                {
+                    matchedName = itemName;
+                }
+                else
+                {
+                    foreach (var priority in equipmentPriorities)
+                    {
+                        var matched = ChaosEquipmentLogic.MatchEquipmentName(itemName, priority);
+                        if (matched.Rank is not null)
+                        {
+                            matchedName = matched.Name;
+                            break;
+                        }
                     }
                 }
             }
 
-            if (matchedName is null)
+            // utils.py:5738
+            if (string.IsNullOrEmpty(matchedName))
             {
+                if (logShopDetails)
+                {
+                    page.Context.LogInfo($"德朗商店: {itemType}「{itemName}」未命中配置，跳过");
+                }
+
                 continue;
             }
 
-            page.Context.LogInfo(
-                $"德朗商店: {itemType}「{itemName}」命中配置「{matchedName}」，价格{price}小于当前信用点{currentCredit}，点击查看",
-                "activity");
+            // utils.py:5741：购买规则要求当前信用点严格大于价格。
+            if (price.Value >= currentCredit)
+            {
+                unaffordableItems.Add(itemName);
+                if (logShopDetails)
+                {
+                    var reason = price.Value > currentCredit
+                        ? "余额不足"
+                        : "余额等于价格，当前购买规则要求余额大于价格";
+                    page.Context.LogInfo(
+                        $"德朗商店: {itemType}「{itemName}」命中配置「{matchedName}」，价格={price}，当前信用点={currentCredit}，{reason}，跳过购买");
+                }
+
+                continue;
+            }
+
+            // utils.py:5751：装备记点开次数和待记录商品（#19 购买装备页据此记为本页已检查）。
+            if (!isCard)
+            {
+                clickAttempts[itemKey] = clickAttempts.GetValueOrDefault(itemKey) + 1;
+                page.State.ShopPendingItem = itemKey;
+            }
+
+            // utils.py:5767-5774：记下点开的商品有没有刻印角标（没开刷装备刻印时为未知），购买页用它区分
+            // 「候选真的没有刻印」与「候选自带非目标刻印」。
+            page.State.ShopOpenedHasEngraving = engravingEnabled ? badgeDetection.EngravedIndexes.Contains(index) : null;
+            // utils.py:5756：刻印模式的日志写「不按名字过滤，点开看详情」。
             await ClickPointAsync(
                     page,
                     new RelativePoint(iconX, iconY),
-                    $"点击商店商品「{itemName}」",
+                    engravingMode
+                        ? $"德朗商店: {itemType}「{itemName}」（刷装备刻印模式，不按名字过滤），价格{price}小于当前信用点{currentCredit}，点击信用点图标查看详情"
+                        : $"德朗商店: {itemType}「{itemName}」命中配置「{matchedName}」，价格{price}小于当前信用点{currentCredit}，点击信用点图标",
                     cancellationToken)
                 .ConfigureAwait(false);
             return true;
         }
 
-        // 刷新是否生效不看次数，看商品列表变没变：点完刷新后列表一模一样 = 刷新已用完。
-        var currentStock = stockSignature.ToString();
-        if (page.State.ShopRefreshSignature.Length > 0
-            && string.Equals(page.State.ShopRefreshSignature, currentStock, StringComparison.Ordinal)
-            && page.FrameSequence - page.State.ShopRefreshFrameSequence >= 3)
-        {
-            page.Context.LogInfo(
-                "刷新后商品列表没有变化，判定刷新次数已用完，结束本次商店流程。",
-                "activity");
-            page.State.ShopRefreshSignature = string.Empty;
-            page.State.Shop = false;
-            return true;
-        }
-
-        var refreshRegion = new RelativeRegion(0.012, 0.892, 0.258, 0.979);
-        var freeRefresh = FindOcrBoxes(page, refreshRegion)
-            .FirstOrDefault(line => line.Text.Contains("免费", StringComparison.Ordinal)
-                                    || line.Text.Contains("免費", StringComparison.Ordinal));
+        // utils.py:5779-5802：免费刷新。
+        var refreshRegionBoxes = FindOcrBoxes(page, new RelativeRegion(0.012, 0.892, 0.258, 0.979))
+            .Where(line => line.Text.Trim().Length > 0)
+            .ToArray();
+        var freeRefresh = refreshRegionBoxes.FirstOrDefault(line => ContainsAny(page, line, "免费"));
         if (freeRefresh is not null)
         {
+            var message = unaffordableItems.Count > 0
+                ? $"德朗商店找到配置商品[{string.Join("、", unaffordableItems)}]，但余额未满足购买条件，点击「免费」刷新"
+                : "德朗商店没有符合要求的商品，点击「免费」刷新";
+            page.State.ResetShopShelfAfterRefresh();
             // 免费刷新会弹一个中心确认框：先登记"下一个动作会出中心确认"，
             // 下一帧就只探测中心区域，不用全图 OCR（省 300~600ms/帧）。
-            page.State.ShopRefreshSignature = stockSignature.ToString();
-            page.State.ShopRefreshFrameSequence = page.FrameSequence;
             page.ExpectCenterConfirmationAfterAction("德朗商店免费刷新");
-            await ClickTextAsync(page, freeRefresh, "德朗商店无可购买商品，点击免费刷新", cancellationToken)
+            await ClickTextAsync(page, freeRefresh, message, cancellationToken)
                 .ConfigureAwait(false);
+            // utils.py:5801 _clear_shop_engraving_rejected：货架刷新后清空刻印拒绝记录。
+            page.State.ClearShopEngravingRejected();
             return true;
         }
 
-        // Paid refresh: only when the user allowed it and enough credits remain.
-        var paidRefreshThreshold = page.Context.GetTaskConfig("商店付费刷新信用点下限", 0);
-        if (paidRefreshThreshold > 0
-            && currentCredit > paidRefreshThreshold
-            && page.State.ShopPaidRefreshCount < MaxShopPaidRefreshesSafety)
+        // utils.py:5804-5893：「刷装备刻印」开启时付费刷新与推迟的删卡按刻印规则（见 HandleEngravingShopTailAsync）。
+        if (engravingEnabled)
         {
-            var paidRefresh = FindOcrBoxes(page, refreshRegion)
-                .FirstOrDefault(line => line.Text.Contains("刷新", StringComparison.Ordinal)
-                                        || line.Text.Contains("重刷", StringComparison.Ordinal));
-            page.State.ShopPaidRefreshCount++;
-            page.Context.LogInfo(
-                $"德朗商店: 当前信用点={currentCredit} 高于付费刷新下限 {paidRefreshThreshold}，"
-                + $"点击付费刷新（第{page.State.ShopPaidRefreshCount}次，"
-                + $"{(paidRefresh is null ? "固定坐标" : "文字定位")}）。",
-                "activity");
-            // 免费刷新用完后按钮可能只剩图标 + 价格，OCR 读不到「刷新」，
-            // 这时按免费刷新所在位置点下去（同一块按钮区域）。
-            if (paidRefresh is not null)
-            {
-                await ClickTextAsync(page, paidRefresh, "德朗商店付费刷新", cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            else
-            {
-                await ClickPointAsync(
-                        page,
-                        new RelativePoint(ShopRefreshPointX, ShopRefreshPointY),
-                        "德朗商店付费刷新（固定坐标）",
-                        cancellationToken)
-                    .ConfigureAwait(false);
-            }
-
-            return true;
+            return await HandleEngravingShopTailAsync(
+                    page,
+                    removalEntry,
+                    deferRemoveCard,
+                    logShopDetails,
+                    cancellationToken)
+                .ConfigureAwait(false);
         }
 
-        // Spend the free refresh before the paid card removal entry.
-        if (hasRemoveCard && await TryRemoveShopCardAsync(page, removeCardBox!, cancellationToken).ConfigureAwait(false))
+        // utils.py:5895-5956：未开启刷装备刻印时按通用规则付费刷新。
+        if (await TryPaidRefreshShopAsync(page, currentCredit, logShopDetails, cancellationToken)
+                .ConfigureAwait(false))
         {
             return true;
         }
@@ -816,42 +1106,27 @@ public sealed partial class ChaosModeTask
         return false;
     }
 
-    // Python handle_rest (utils.py:4364)：普通休息、冥想和德朗商店入口。
+    // Python handle_rest (utils.py:4875)：休息或冥想；都不做时看营地里的德朗商店入口。
+    // 页首的 special_flash_luosi 分支（utils.py:4877-4888）是独立路由 rest-special-flash（ChaosModeTask.RouteRest.cs）；
+    // 页尾的「派遣支援」入口（utils.py:4995-5014）是批次 D 的 camp-dispatch-support 路由。
+    // 这里没事可做时返回 false，交给排在后面的路由，等价于 Python 的分支顺序。
     private static async ValueTask<bool> HandleRestAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
     {
         EnsureShopRestNodeState(page);
 
-        // 进这个节点时地图上带商店标记 → 先找商店入口点进去，别直接休息走人。
-        if (page.State.NodeHasShop)
-        {
-            // 安全区页面上「德朗商店」标题下方那块（卡车车身）整块都能点，写死固定坐标。
-            page.State.NodeHasShop = false;
-            page.Context.LogInfo(
-                "节点带商店标记，点击商店入口固定坐标 (0.450, 0.380)。",
-                "activity");
-            await ClickPointAsync(
-                    page,
-                    new RelativePoint(ShopEntryPointX, ShopEntryPointY),
-                    "进入节点商店",
-                    cancellationToken)
-                .ConfigureAwait(false);
-            return true;
-        }
+        // 改回 Python：原 C# 在「节点带商店标记」时先点固定坐标进商店、不看 ⚙「进入商店」。Python 只在
+        // node_status.shop（⚙「进入商店」开启）为真时、休息/冥想都不做之后才点「德朗商店」（见下方 utils.py:4989）。
 
-        var restFeature = FindFeatureOne(page, "rest", new RelativeRegion(0.157, 0.503, 0.467, 0.863));
-        var freeRestBox = FindFreeRestBox(page);
-        var hasFreeRest = freeRestBox is not null;
-        var restTextBox = FindOcrBoxes(page, new RelativeRegion(0.157, 0.503, 0.467, 0.863))
+        // Python _find_rest_feature (utils.py:4853) + 「免费」区域文字 (utils.py:4890)。
+        var restFeature = FindRestFeature(page);
+        var freeText = RegionText(page, FreeRestTagRegion);
+        var hasFreeRest = ContainsGameText(page, freeText, "免费");
+        // 有意差异（C# 既有）：rest 模板没命中时，用休息区域里的「休息」文字兜底定位。
+        var restTextBox = FindOcrBoxes(page, RestFeatureRegion)
             .FirstOrDefault(line => ContainsAny(page, line, "休息"));
         var hasRestAction = restFeature is not null || restTextBox is not null;
-        if (hasRestAction && !hasFreeRest)
-        {
-            page.Context.LogInfo(
-                "休息按钮已识别，但免费标签缺失；按钮可能已使用，跳过点击休息。",
-                "debug");
-        }
 
         var canRest = hasRestAction
                       && hasFreeRest
@@ -869,14 +1144,9 @@ public sealed partial class ChaosModeTask
                 (restTextBox.Region.X + (restTextBox.Region.Width / 2d)) / page.Frame.Width,
                 (restTextBox.Region.Y + (restTextBox.Region.Height / 2d)) / page.Frame.Height);
         }
-        else if (freeRestBox is not null)
-        {
-            restPoint = new RelativePoint(
-                (freeRestBox.Region.X + (freeRestBox.Region.Width / 2d)) / page.Frame.Width,
-                (freeRestBox.Region.Y + (freeRestBox.Region.Height / 2d)) / page.Frame.Height);
-        }
 
-        var meditationRegion = new RelativeRegion(0.671, 0.433, 0.945, 0.801);
+        // Python utils.py:4895-4945：冥想图标、离图标最近的纯数字费用、待冥想的卡、信用点与门槛。
+        var meditationRegion = RestMeditationRegion;
         var meditateFeature = FindFeatureOne(page, "meditate", meditationRegion);
         var meditationCost = meditateFeature is null
             ? null
@@ -892,17 +1162,22 @@ public sealed partial class ChaosModeTask
                           && currentCredit > meditationCreditThreshold
                           && currentCredit > meditationCost.Value;
 
-        var chooseRest = canRest && !canMeditate;
+        // Python utils.py:4947-4956：两个都能选时血量 ＜ 50% 选休息，否则（含血量读不到）选冥想。
+        var chooseRest = canRest;
+        if (canRest && canMeditate)
+        {
+            var hpPercent = GetCurrentHpPercent(page);
+            chooseRest = ChooseRestWhenBothAvailable(hpPercent);
+            page.Context.LogInfo(
+                $"休息与冥想均可用，当前血量={(hpPercent is int hp ? hp.ToString() : "未识别")}%，选择{(chooseRest ? "休息" : "冥想")}",
+                "activity");
+        }
+
         if (chooseRest && ShouldWaitForSnowActivityFlashBeforeRest(page))
         {
             // This frame performs no click, so release the action boundary before claiming it.
             page.ActionArbiter.CancelPageAction(RestConsumerId, page.Observation);
             return true;
-        }
-
-        if (canRest && canMeditate)
-        {
-            page.Context.LogInfo("休息与冥想均可用，满足冥想条件，优先冥想。", "activity");
         }
 
         if (restFeature is not null || meditateFeature is not null)
@@ -976,6 +1251,13 @@ public sealed partial class ChaosModeTask
             return true;
         }
 
+        // Python utils.py:4984：有 rest 图标、但区域文字没有「免费」→ 只写日志，不点休息。
+        if (restFeature is not null && !hasFreeRest
+            && page.State.ShouldLogState("rest-not-free", page.Observation?.StateKey.Value ?? string.Empty))
+        {
+            page.Context.LogInfo("检测到rest特征，但休息区域未找到「免费」，跳过点击休息", "activity");
+        }
+
         // While the shop page is loading, the rest page is still on screen and has nothing left
         // to do. Neither the entrance (already clicked) nor the fallback "离开" may fire: the
         // router used to fall back to 离开, which cancelled the entry — then the shop opened,
@@ -986,19 +1268,20 @@ public sealed partial class ChaosModeTask
             return true;
         }
 
+        // Python utils.py:4988-4993：(0.360, 0.138) 处文字含「德朗商店」且 node_status.shop 为真 → 点它进商店。
         var shopBox = FindBoxAtPoint(page, 0.360, 0.138);
         if (shopBox is not null && ContainsAny(page, shopBox, "德朗商店") && page.State.Shop)
         {
             page.State.BeginShopEntryTransition(DateTimeOffset.Now);
-            page.Context.LogInfo("已点击德朗商店入口，等待商店页面识别；过渡期间忽略通用跳过。", "activity");
+            page.Context.LogInfo("检测到德朗商店，且 node_status['shop']=True，进入商店", "activity");
             await ClickTextAsync(page, shopBox, "检测到德朗商店入口，进入商店", cancellationToken)
                 .ConfigureAwait(false);
             return true;
         }
 
-        page.Context.LogInfo(
-            $"休息页当前没有可执行操作：hasRestAction={hasRestAction}，hasFreeRest={hasFreeRest}，canRest={canRest}，flashOrRest={page.State.FlashOrRest}，canMeditate={canMeditate}，shop={page.State.Shop}，latch={page.State.ShopRestNodeStateInitialized}。",
-            "debug");
+        // Python utils.py:4995-5014 的「派遣支援」入口由批次 D 的 camp-dispatch-support 路由处理（本方法返回 false 后轮到它）。
+        page.Context.LogDebug(
+            $"休息页当前没有可执行操作：hasRestAction={hasRestAction}，hasFreeRest={hasFreeRest}，canRest={canRest}，flashOrRest={page.State.FlashOrRest}，canMeditate={canMeditate}，shop={page.State.Shop}，latch={page.State.ShopRestNodeStateInitialized}。");
         return false;
     }
 
@@ -1015,7 +1298,9 @@ public sealed partial class ChaosModeTask
         // gated by the one-shot latch below: a shop page sets the latch first, and the
         // rest page of the same node would then never enable the rest intent, which
         // made the task fall through to "skip" for the whole node.
-        if (isRestPage && !page.State.FlashOrRest)
+        // 有意差异（C# 既有，只用于任务中途接入）：Python 的 flash_or_rest 只在路线选择页置 True。
+        // 本节点已经休息/冥想过（Python 置 False，见 RestConsumedThisNode）时不再补回。
+        if (isRestPage && !page.State.FlashOrRest && !page.State.RestConsumedThisNode)
         {
             page.State.FlashOrRest = true;
             page.Context.LogDebug(
@@ -1089,47 +1374,40 @@ public sealed partial class ChaosModeTask
         return IsButtonActive(page.Frame, line);
     }
 
-    // Python handle_remove (utils.py:3363)：通用“移除”按钮，并记录商店删牌来源。
+    // Python handle_remove (utils.py:3925)：通用“移除”按钮，并记录商店删牌来源。
     private static async ValueTask<bool> HandleRemoveAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
     {
+        // utils.py:3928：(0.945, 0.918) 处文字去掉符号后等于「移除」。
         var line = FindBoxAtPoint(page, 0.945, 0.918);
         if (line is null || !MatchesAny(page, line, "移除"))
         {
             return false;
         }
 
+        // utils.py:3929：C# 先用移除按钮的可点/不可点模板判断，不明确时回退到 Python 的颜色判断。
         if (!IsRemoveButtonActive(page, line))
         {
-            page.Context.LogInfo("移除按钮未激活，跳过点击", "activity");
+            page.Context.LogInfo("移除按钮未激活（灰色），跳过点击", "activity");
             return false;
         }
 
         await ClickTextAsync(page, line, "检测到移除操作，点击移除", cancellationToken)
             .ConfigureAwait(false);
-        var removedCount = Math.Max(1, page.State.PendingRemovedCardCount);
-        page.State.RemovedCardCount += removedCount;
-        if (page.State.PendingShopRemoval)
-        {
-            page.State.ShopRemovedCardCount += removedCount;
-        }
-
-        page.State.PendingRemovedCardCount = 0;
-        page.State.PendingShopRemoval = false;
-        page.Context.LogInfo(
-            $"本局移除卡牌数量增加{removedCount}，当前共{page.State.RemovedCardCount}张（其中商店删卡{page.State.ShopRemovedCardCount}张）",
-            "activity");
+        // utils.py:3932-3939：张数 = max(1, 待删张数)；取下商店删卡标记决定是否计入商店删卡数。
+        RecordRemovedCards(page, Math.Max(1, page.State.PendingRemovedCardCount));
         return true;
     }
 
-    // Python handle_three_choice_card_remove (utils.py:3385)：三选一卡牌移除页面的低优先级兜底。
+    // Python handle_three_choice_card_remove (utils.py:3947)：三选一卡牌移除页面的低优先级兜底。
     private static async ValueTask<bool> HandleThreeChoiceCardRemoveAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
     {
+        // utils.py:3950-3958：按 OCR 顺序找第一个中心在区域内、文字正好是「移除」的框（原样比较）。
         var removeBox = FindOcrBoxes(page, new RelativeRegion(0.507, 0.889, 0.740, 0.967))
-            .FirstOrDefault(line => ContainsAny(page, line, "移除"));
+            .FirstOrDefault(line => GameText(page, "移除").Contains(line.Text, StringComparer.Ordinal));
         if (removeBox is null)
         {
             return false;
@@ -1137,26 +1415,18 @@ public sealed partial class ChaosModeTask
 
         if (!IsButtonActive(page.Frame, removeBox))
         {
-            page.Context.LogInfo("三选一卡牌移除页面的移除按钮未激活，跳过点击", "activity");
+            page.Context.LogInfo("三选一卡牌移除页面的移除按钮未激活（灰色），跳过点击", "activity");
             return false;
         }
 
         await ClickTextAsync(page, removeBox, "检测到三选一卡牌移除页面，点击移除", cancellationToken)
             .ConfigureAwait(false);
-        page.State.RemovedCardCount += 1;
-        if (page.State.PendingShopRemoval)
-        {
-            page.State.ShopRemovedCardCount += 1;
-        }
-
-        page.State.PendingRemovedCardCount = 0;
-        page.State.PendingShopRemoval = false;
-        page.Context.LogInfo(
-            $"本局移除卡牌数量增加1，当前共{page.State.RemovedCardCount}张（其中商店删卡{page.State.ShopRemovedCardCount}张）",
-            "activity");
+        // utils.py:3967：固定记 1 张。
+        RecordRemovedCards(page, 1);
         return true;
     }
-    // Python handle_select_card (utils.py:3177)：当前页面的删牌/复制/闪光选卡兜底。
+    // Python handle_select_card (utils.py:3725)：统一选卡页面（移除 / 复制 / 闪光 / 灵光），
+    // 先把成员列表翻到目标主战员，再按 select_card 逐页选卡（ChaosModeTask.CardFlow.cs）。
     private static async ValueTask<bool> HandleSelectCardAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
@@ -1172,6 +1442,11 @@ public sealed partial class ChaosModeTask
             return false;
         }
 
+        // 灵光和闪光共用「闪光卡牌列表」，但按钮文字、闪光优先级排除和冥想重置都按原词「灵光」判断。
+        var selectAction = prompt.Text.Contains("灵光", StringComparison.Ordinal)
+                           || prompt.Text.Contains("靈光", StringComparison.Ordinal)
+            ? "灵光"
+            : action;
         var configKey = action switch
         {
             "移除" => "移除卡牌列表",
@@ -1185,6 +1460,11 @@ public sealed partial class ChaosModeTask
         }
 
         page.Context.LogInfo($"检测到卡牌{action}选择，需选择{count}张", "activity");
+        // Python 3743：右下角选牌操作提示只写日志。
+        if (FindBoxAtPoint(page, 0.945, 0.918) is { } actionTip)
+        {
+            page.Context.LogDebug($"右下角选牌操作提示: 「{actionTip.Text}」");
+        }
 
         // 选卡页是"选中 → 确认"两步：选完卡后必须点底部确认，页面才会推进。
         // 之前只选卡不确认，导致同一张卡被反复点击。
@@ -1241,22 +1521,17 @@ public sealed partial class ChaosModeTask
             ? Array.Empty<ChaosCardInfo>()
             : ChaosCardRecognition.RecognizeDeck(page.Frame, page.Recognized, page.Context.FeatureMatcher);
         var priority = page.Context.Config.GetStringList(configKey);
-        var preferBase = action == "移除" && page.Context.GetTaskConfig("优先移除基础牌", true);
         // 单选页面：点过一次就等页面变化，别在下一帧用另一条判定再点一次
-        // （冥想页就因此把"剑鸣九霄"换成了"明灭剑 无限"）。
-        if (count == 1)
+        // （冥想页就因此把"剑鸣九霄"换成了"明灭剑 无限"）。只在真的点了卡之后才上锁，
+        // 翻页找卡的帧不上锁。
+        var latchKey = page.Observation.Fingerprint.Value;
+        if (count == 1
+            && page.State.SingleSelectLatchKey.Length > 0
+            && string.Equals(page.State.SingleSelectLatchKey, latchKey, StringComparison.Ordinal)
+            && page.FrameSequence - page.State.SingleSelectLatchFrameSequence <= 8)
         {
-            var latchKey = page.Observation.Fingerprint.Value;
-            if (page.State.SingleSelectLatchKey.Length > 0
-                && string.Equals(page.State.SingleSelectLatchKey, latchKey, StringComparison.Ordinal)
-                && page.FrameSequence - page.State.SingleSelectLatchFrameSequence <= 8)
-            {
-                page.Context.LogDebug("本页已选过一张卡，等待页面变化，本帧不再重复选择。");
-                return true;
-            }
-
-            page.State.SingleSelectLatchKey = latchKey;
-            page.State.SingleSelectLatchFrameSequence = page.FrameSequence;
+            page.Context.LogDebug("本页已选过一张卡，等待页面变化，本帧不再重复选择。");
+            return true;
         }
 
         // 冥想后的闪光页：优先重新闪光「需要冥想的那张卡」，而不是闪光优先级里排第一的卡，
@@ -1316,63 +1591,41 @@ public sealed partial class ChaosModeTask
             }
         }
 
-        var selectedIndexes = ChaosShopLogic.SelectCardIndexes(
-            cards,
-            priority,
-            count,
-            isRemoveAction: action == "移除",
-            preferBaseCards: preferBase);
-        if (selectedIndexes.Count == 0)
+        // Python select_card：按配置卡名逐页找、到底后点「跳过 / 取消」，都没有才兜底补选。
+        var outcome = await RunSelectCardAsync(page, priority, count, selectAction, cancellationToken)
+            .ConfigureAwait(false);
+        if (outcome.ClickedCards > 0 && count == 1)
         {
-            var actionRegion = new RelativeRegion(0.495, 0.878, 0.997, 1.001);
-            var cancelOrSkip = FindOcrBoxes(page, actionRegion)
-                .FirstOrDefault(line => ContainsAny(page, line, "跳过") || ContainsAny(page, line, "取消"));
-            if (cancelOrSkip is not null)
+            page.State.SingleSelectLatchKey = latchKey;
+            page.State.SingleSelectLatchFrameSequence = page.FrameSequence;
+        }
+
+        if (outcome.Completed)
+        {
+            // 冥想/复制/闪光：选中之后还要点确认
+            page.State.PendingCardSelectionConfirm = true;
+        }
+
+        if (!outcome.Handled && selectAction is "闪光" or "灵光")
+        {
+            // Python 3756：select_card 没识别到卡也没有按钮时，闪光 / 灵光找「跳过」点掉。
+            var skipBox = FindOcrBoxes(page, CardSkipRegion)
+                .FirstOrDefault(line => ContainsAny(page, line, "跳过"));
+            if (skipBox is not null)
             {
-                await ClickTextAsync(page, cancelOrSkip, $"未找到{action}卡牌，取消本次选择", cancellationToken)
+                await ClickTextAsync(page, skipBox, $"卡牌{selectAction}选择无可用卡牌，点击「跳过」", cancellationToken)
                     .ConfigureAwait(false);
-                page.State.PendingRemovedCardCount = 0;
-                page.State.PendingShopRemoval = false;
                 return true;
             }
-
-            return false;
         }
 
-        foreach (var index in selectedIndexes)
-        {
-            var card = cards[index];
-            await ClickPointAsync(
-                    page,
-                    new RelativePoint(card.X, card.Y),
-                    $"选择卡牌「{card.Name}」",
-                    cancellationToken)
-                .ConfigureAwait(false);
-            if (action == "移除")
-            {
-                page.State.PendingRemovedCardCount++;
-                page.State.CardSelectionClickFrameSequence = page.FrameSequence;
-            }
-            else
-            {
-                // 冥想/复制/闪光：选中之后还要点确认
-                page.State.PendingCardSelectionConfirm = true;
-            }
-        }
-
-        return true;
+        return outcome.Handled;
     }
 
-    private const int CardSelectionMaxScrolls = 8;
-    private const int CardSelectionNoChangeLimit = 2;
-
-    /// <summary>Hard budget for a removal search; a static 4-card deck used to cost ~40 s.</summary>
-    private static readonly TimeSpan CardSelectionSearchBudget = TimeSpan.FromSeconds(12);
     /// <summary>Hard cap on paid shop refreshes per shop visit.</summary>
     private const int MaxShopPaidRefreshes = 2;
 
     private const string CardRemovalConfirmationWaitActionKey = "card-removal-confirmation-wait";
-    private static readonly RelativePoint CardSelectionScrollPoint = new(0.251, 0.735);
 
     private static async ValueTask<bool> HandleRemoveCardSelectionAsync(
         ChaosModePage page,
@@ -1413,10 +1666,11 @@ public sealed partial class ChaosModeTask
             page.Context.LogInfo(
                 $"移除选卡等待{framesWaited}帧后按钮仍未激活，清理遗留的待移除计数{state.PendingRemovedCardCount}张并重新选卡。",
                 "warning");
-            state.PendingRemovedCardCount = 0;
+            state.ClearPendingRemoval();
             state.CardSelectionClickFrameSequence = 0;
             state.ResetRecognitionMiss(CardRemovalConfirmationWaitActionKey);
             state.ResetCardSelectionSearch();
+            state.ResetCardSelectSession();
             state.CardSelectionAction = "移除";
             state.CardSelectionTargetCount = count;
         }
@@ -1425,85 +1679,12 @@ public sealed partial class ChaosModeTask
             state.ResetRecognitionMiss(CardRemovalConfirmationWaitActionKey);
         }
 
-        IReadOnlyList<ChaosCardInfo> cards = page.Context.FeatureMatcher is null
-            ? Array.Empty<ChaosCardInfo>()
-            : ChaosCardRecognition.RecognizeDeck(page.Frame, page.Recognized, page.Context.FeatureMatcher);
-        LogCardSelectionCandidates(page, cards);
-        var remaining = Math.Max(1, count - state.PendingRemovedCardCount);
-        var priority = page.Context.Config.GetStringList("移除卡牌列表");
-        var priorityIndexes = ChaosShopLogic.SelectPriorityCardIndexes(cards, priority, remaining);
-        if (priorityIndexes.Count > 0)
-        {
-            await ClickSelectedCardIndexesAsync(
-                    page,
-                    cards,
-                    priorityIndexes,
-                    "命中移除优先级",
-                    cancellationToken)
-                .ConfigureAwait(false);
-            state.CardSelectionInputVersion++;
-            return true;
-        }
-
-        if (state.CardSelectionSearchStartedAt == default)
-        {
-            state.CardSelectionSearchStartedAt = DateTimeOffset.Now;
-        }
-
-        // 只比名字，不比坐标：OCR 的坐标每帧有几像素抖动，带坐标比较会让"列表没动"永远判不出来，
-        // 于是白白滚动到超时（删牌页滚不动时就是这样浪费 12 秒的）。
-        var candidateKey = string.Join(
-            "|",
-            cards.Select(card => card.Name).OrderBy(name => name, StringComparer.Ordinal));
-        var unchanged = state.CardSelectionScrollCount > 0
-                        && string.Equals(
-                            state.CardSelectionLastCandidateKey,
-                            candidateKey,
-                            StringComparison.Ordinal);
-        state.CardSelectionUnchangedScrollCount = unchanged
-            ? state.CardSelectionUnchangedScrollCount + 1
-            : 0;
-        state.CardSelectionLastCandidateKey = candidateKey;
-        var budgetExceeded =
-            DateTimeOffset.Now - state.CardSelectionSearchStartedAt > CardSelectionSearchBudget;
-        if (!budgetExceeded
-            && state.CardSelectionScrollCount < CardSelectionMaxScrolls
-            && state.CardSelectionUnchangedScrollCount < CardSelectionNoChangeLimit)
-        {
-            state.CardSelectionScrollCount++;
-            state.CardSelectionInputVersion++;
-            page.Context.LogInfo(
-                $"移除优先级未命中，向下滚动搜索卡牌：第{state.CardSelectionScrollCount}/{CardSelectionMaxScrolls}次。",
-                "activity");
-            await ScrollCardSelectionPageAsync(page, cancellationToken).ConfigureAwait(false);
-            return true;
-        }
-
-        // Only cards from the configured list may be removed. The old behaviour fell back to
-        // "any base card" here, which destroyed cards the user never listed whenever OCR read
-        // the deck poorly. Cancelling the removal is the only safe outcome.
-        page.Context.LogInfo(
-            $"移除优先级搜索结束（滚动{state.CardSelectionScrollCount}次，"
-            + $"{(budgetExceeded ? "超时" : state.CardSelectionUnchangedScrollCount >= CardSelectionNoChangeLimit ? "列表已到底" : "滚动次数用尽")}），"
-            + $"未命中「{string.Join("、", priority)}」，本页识别到的卡牌=[{string.Join("、", cards.Select(card => card.Name).Distinct())}]，"
-            + "取消本次删卡，绝不删除列表外的卡。",
-            "warning");
-
-        var cancelOrSkip = FindCardSelectionCancelOrSkip(page);
-        if (cancelOrSkip is null)
-        {
-            page.Context.LogInfo(
-                "移除选卡未命中列表且没有找到取消/跳过按钮，保持本页等待下一帧。",
-                "warning");
-            return false;
-        }
-
-        await ClickTextAsync(page, cancelOrSkip, "未找到可移除卡牌，取消本次选择", cancellationToken)
+        // Python select_card（r.select-card 1/3–3/3）的移除分支按批次 R 用户规则改写（ChaosModeTask.CardRemoval.cs）：
+        // 「移除卡牌列表」里还没删够的卡逐页向下 → 商店删卡：「跳过 / 取消」；
+        // 事件删卡：刷存档主战员以外主战员的基础卡（最后一页起向上逐页找）→「跳过 / 取消」。不删咒术卡，不兜底任意选。
+        var outcome = await RunSelectCardAsync(page, Array.Empty<string>(), count, "移除", cancellationToken)
             .ConfigureAwait(false);
-        page.State.PendingRemovedCardCount = 0;
-        page.State.PendingShopRemoval = false;
-        page.State.ResetCardSelectionSearch();
-        return true;
+        return outcome.Handled;
     }
 
     private static OcrTextLine? FindCardSelectionCancelOrSkip(ChaosModePage page)
@@ -1522,49 +1703,6 @@ public sealed partial class ChaosModeTask
             " | ",
             cards.Select(card => $"「{card.Name}」[{card.Type}]"));
         page.Context.LogDebug($"帧 #{page.FrameSequence} 移除选卡识别候选({cards.Count})：{candidates}");
-    }
-
-    private static async ValueTask ClickSelectedCardIndexesAsync(
-        ChaosModePage page,
-        IReadOnlyList<ChaosCardInfo> cards,
-        IReadOnlyList<int> indexes,
-        string reason,
-        CancellationToken cancellationToken)
-    {
-        foreach (var index in indexes)
-        {
-            if (index < 0 || index >= cards.Count)
-            {
-                continue;
-            }
-
-            var card = cards[index];
-            await ClickPointAsync(
-                    page,
-                    new RelativePoint(card.X, card.Y),
-                    $"{reason}，选择卡牌「{card.Name}」",
-                    cancellationToken)
-                .ConfigureAwait(false);
-            page.State.PendingRemovedCardCount++;
-            page.State.CardSelectionClickFrameSequence = page.FrameSequence;
-        }
-    }
-
-    private static async ValueTask ScrollCardSelectionPageAsync(
-        ChaosModePage page,
-        CancellationToken cancellationToken)
-    {
-        page.Context.LogInfo(
-            $"滚动卡牌列表：坐标({CardSelectionScrollPoint.X:0.000}, {CardSelectionScrollPoint.Y:0.000})，滚轮=-3。",
-            "activity");
-        await page.Context
-            .ScrollRelativeAsync(CardSelectionScrollPoint, -3, cancellationToken)
-            .ConfigureAwait(false);
-        // Any input invalidates the cached recognition: the next frame must be OCR'd again,
-        // otherwise the handler compares the pre-scroll list and thinks the deck is exhausted.
-        page.State.ForceRecognitionRefresh = true;
-        page.State.CardSelectionScrollFrameSequence = page.FrameSequence;
-        page.MarkInputDispatched("滚动卡牌列表");
     }
 
     // Python handle_copy_card_choice (utils.py:3208)：复制卡牌选择页面。
@@ -1662,23 +1800,22 @@ public sealed partial class ChaosModeTask
             return true;
         }
 
-        // A configured list that matches nothing means the wanted card is not on offer. The
-        // user's rule is to skip this copy reward rather than copy a random card. Wait a frame
-        // when the skip control is not readable yet instead of clicking blindly (its position
-        // overlaps the confirm button of the previous page).
-        if (priority.Count > 0)
+        // Python handle_copy_card_choice (utils.py:3796)：没命中（包括「复制卡牌列表」为空）就跳过本次复制奖励。
+        // Wait a frame when the skip control is not readable yet instead of clicking blindly (its
+        // position overlaps the confirm button of the previous page).
+        if (cards.Count > 0)
         {
             var skip = FindCardSelectionCancelOrSkip(page);
             if (skip is null)
             {
                 page.Context.LogInfo(
-                    $"复制卡牌选择: 候选里没有配置的卡（{string.Join("、", priority)}），暂未找到跳过按钮，等待下一帧。",
+                    $"复制卡牌选择: 候选里没有配置的卡（{DescribeCopyPriority(priority)}），暂未找到跳过按钮，等待下一帧。",
                     "warning");
                 return true;
             }
 
             page.Context.LogInfo(
-                $"复制卡牌选择: 候选里没有配置的卡（{string.Join("、", priority)}），跳过本次复制奖励。",
+                $"复制卡牌选择: 候选里没有配置的卡（{DescribeCopyPriority(priority)}），跳过本次复制奖励。",
                 "warning");
             page.State.CopyCardClickedAt = default;
             page.State.CopyCardFallbackPoint = null;
@@ -1687,28 +1824,6 @@ public sealed partial class ChaosModeTask
             return true;
         }
 
-        // No list configured at all: any card is fine, so keep the fallback pick.
-        var fallback = cards.FirstOrDefault(card => card.Name.Length > 0) ?? cards.FirstOrDefault();
-        if (fallback is not null)
-        {
-            var fallbackName = fallback.Name.Length > 0 ? fallback.Name : "未知卡牌";
-            page.Context.LogInfo(
-                $"复制卡牌选择: 未命中任何优先级，兜底选择「{fallbackName}」，复制流程不允许跳过。",
-                "warning");
-            page.State.CopyCardClickedAt = DateTimeOffset.Now;
-            page.State.CopyCardFallbackPoint = new RelativePoint(
-                Math.Clamp(fallback.X - 0.065, 0, 1),
-                Math.Clamp(fallback.Y + 0.18, 0, 1));
-            await ClickPointAsync(
-                    page,
-                    new RelativePoint(
-                        Math.Clamp(fallback.X - 0.065, 0, 1),
-                        Math.Clamp(fallback.Y + 0.18, 0, 1)),
-                    $"复制卡牌兜底选择「{fallbackName}」",
-                    cancellationToken)
-                .ConfigureAwait(false);
-            return true;
-        }
 
         page.Context.LogInfo(
             "复制卡牌选择: 未识别到任何卡牌，保持本页等待下一帧，绝不跳过。",
@@ -1901,8 +2016,8 @@ public sealed partial class ChaosModeTask
                 page.State.CopyMemberSelectionConfirmed = false;
 
                 if (page.State.CopyMemberHotspotConfirmAttempts < 3)
-                page.State.CopyMemberConfirmFingerprint = pageFingerprint;
                 {
+                    page.State.CopyMemberConfirmFingerprint = pageFingerprint;
                     page.State.CopyMemberHotspotConfirmAttempts++;
                     page.State.CopyMemberConfirmClickedAt = DateTimeOffset.UtcNow;
                     await ClickPointAsync(
@@ -1973,6 +2088,9 @@ public sealed partial class ChaosModeTask
         return capturedAt == default
                || DateTimeOffset.Now - capturedAt <= CopyCardMaxFrameAge;
     }
+
+    private static string DescribeCopyPriority(IReadOnlyList<string> priority)
+        => priority.Count == 0 ? "复制卡牌列表为空" : string.Join("、", priority);
 
     private static (RelativePoint Point, RelativePoint Body, string Name, string Keyword)?
         ChooseCopyCardClickPoint(
@@ -2152,82 +2270,96 @@ public sealed partial class ChaosModeTask
             "activity");
         return [preferred, .. defaults.Where(position => position != preferred)];
     }
+    // Python _try_remove_shop_card (utils.py:5366)：德朗商店花信用点移除一张卡牌，真的点了「移除卡牌」返回 true。
+    // 不管点没点，最后都把 Shop 清为 false（同一次进店只有第一次尝试可能点删卡）。
     private static async ValueTask<bool> TryRemoveShopCardAsync(
         ChaosModePage page,
         OcrTextLine removeCardBox,
+        bool logDetails,
         CancellationToken cancellationToken)
     {
-                // The quota comes from 移除卡牌列表: three configured cards means exactly three
-        // deletions this run, and the shop must not open the removal screen again after that.
-        var removalQuota = page.Context.Config
-            .GetStringList("移除卡牌列表")
-            .Count(name => !string.IsNullOrWhiteSpace(name));
-        if (page.State.ShopRemovedCardCount >= removalQuota)
-        {
-            page.Context.LogInfo(
-                $"本局商店已移除 {page.State.ShopRemovedCardCount} 张卡牌，配置的删牌数量为 {removalQuota}，不再进入商店删卡。",
-                "activity");
-            page.State.Shop = false;
-            return false;
-        }
-
-if (page.State.ShopRemovedCardCount >= ChaosShopLogic.ShopRemovalLimit)
-        {
-            page.Context.LogInfo(
-                $"本局已在商店移除{page.State.ShopRemovedCardCount}张卡牌，达到上限{ChaosShopLogic.ShopRemovalLimit}张",
-                "activity");
-            page.State.Shop = false;
-            return false;
-        }
-
         var currentCredit = GetCurrentCredit(page);
+        var shopRemovedCardCount = page.State.ShopRemovedCardCount;
         var costBox = FindBoxAtPoint(page, 0.724, 0.319);
-        var parsedCost = ParseRemovalCost(costBox?.Text);
-        int cost;
-        if (parsedCost is null)
+        // utils.py:5378：费用必须整段都是数字（这里先去掉首尾空白）。
+        var cost = ChaosShopLogic.ParseAllDigits(costBox?.Text.Trim()) ?? ReadShopRemovalCostFromSmallRegion(page);
+        if (logDetails)
         {
-            cost = EstimateShopRemovalCost(
-                page.State.ShopRemovedCardCount,
-                page.State.LastShopRemovalCost);
             page.Context.LogInfo(
-                $"德朗商店: 移除卡牌费用读取失败，按第{page.State.ShopRemovedCardCount + 1}次删卡估算为{cost}信用点（估算值，实际以游戏为准）",
-                "warning");
+                $"德朗商店删卡: 当前信用点={currentCredit}，0.724,0.319处费用文本='{costBox?.Text ?? "None"}'");
+        }
+
+        var clicked = false;
+        if (cost is null)
+        {
+            if (logDetails)
+            {
+                // 估算值只写进日志，不参与判断（Python 读不到费用就不删卡）。
+                var estimate = EstimateShopRemovalCost(shopRemovedCardCount, page.State.LastShopRemovalCost);
+                page.Context.LogInfo(
+                    $"德朗商店: 移除卡牌费用读取失败（按第{shopRemovedCardCount + 1}次删卡估算约{estimate}信用点，仅供参考），继续挑选其他商品",
+                    "warning");
+            }
         }
         else
         {
-            cost = parsedCost.Value;
-            page.State.LastShopRemovalCost = cost;
-        }
-
-        if (cost <= currentCredit && page.State.Shop)
-        {
-            page.Context.LogInfo($"德朗商店: 移除卡牌需{cost}信用点，当前{currentCredit}，点击移除", "activity");
-            await ClickTextAsync(page, removeCardBox, "打开移除卡牌页面", cancellationToken)
-                .ConfigureAwait(false);
-            page.State.PendingShopRemoval = true;
-            page.State.Shop = false;
-            return true;
-        }
-
-        if (cost > currentCredit)
-        {
-            page.Context.LogInfo(
-                $"德朗商店: 移除卡牌需{cost}信用点，当前{currentCredit}，信用点不足，跳过删卡。",
-                "activity");
-        }
-        else
-        {
-            page.Context.LogInfo(
-                $"德朗商店: 删卡条件满足（需{cost}，当前{currentCredit}），但商店流程已结束，本次不再删卡。",
-                "activity");
+            page.State.LastShopRemovalCost = cost.Value;
+            // utils.py:5342 _shop_removal_limit：「刷装备刻印」和「刻印专业模式」都开启时上限改用
+            // ⚙「商店删卡次数上限」（默认 2，负数按 0），否则固定 5。
+            var removeLimit = ShopRemovalLimit(page);
+            // 批次 R（用户规则，Python 没有）：商店只删「移除卡牌列表」里还没删够的卡。列表里的卡本局都删够了
+            // （商店、事件、三选一删的都算）就不删、不花信用点。取代原来「商店删卡数不超过列表卡名数」的规则；
+            // 上面的商店删卡上限（含刻印专业模式的「商店删卡次数上限」）照样生效，两者取更严格的。
+            var remainingQuota = GetRemainingRemovalQuota(page, includePending: false);
+            if (shopRemovedCardCount >= removeLimit)
+            {
+                if (logDetails)
+                {
+                    page.Context.LogInfo(
+                        $"本局已在商店移除{shopRemovedCardCount}张卡牌，达到商店删卡上限{removeLimit}，不再使用信用点移除卡牌",
+                        "activity");
+                }
+            }
+            else if (remainingQuota.Count == 0)
+            {
+                if (logDetails)
+                {
+                    page.Context.LogInfo(
+                        $"「移除卡牌列表」里的卡本局都已删够（合计{ChaosCardRemovalLogic.TotalCount(GetRemovalQuota(page))}次），不再使用信用点移除卡牌",
+                        "activity");
+                }
+            }
+            else if (cost.Value <= currentCredit && page.State.Shop)
+            {
+                await ClickTextAsync(
+                        page,
+                        removeCardBox,
+                        $"德朗商店: 移除卡牌需{cost}信用点，当前{currentCredit}，足够，点击移除",
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                // 点开删卡页还不算删掉：真正的「移除」由 HandleRemoveAsync / HandleThreeChoiceCardRemoveAsync
+                // 完成，这里先打标记（Python _mark_pending_shop_removal），那次删除才计入商店删卡数。
+                page.State.PendingShopRemoval = true;
+                clicked = true;
+            }
+            else if (logDetails)
+            {
+                // Python 两种情况都写「不足」（utils.py:5395）；这里按实际原因写日志，行为相同。
+                page.Context.LogInfo(
+                    cost.Value > currentCredit
+                        ? $"德朗商店: 移除卡牌需{cost}信用点，当前{currentCredit}，不足，继续挑选其他商品"
+                        : $"德朗商店: 移除卡牌需{cost}信用点，当前{currentCredit}，但本次进店已尝试过删卡，继续挑选其他商品",
+                    "activity");
+            }
         }
 
         page.State.Shop = false;
-        return false;
+        return clicked;
     }
 
     /// <summary>
-    /// Removal cost when the shop price is unreadable. Prefer extrapolating from the last cost
+    /// Removal cost guess when the shop price is unreadable, written to the log only (Python does
+    /// not remove a card when the price cannot be read). Prefer extrapolating from the last cost
     /// actually read from the game, then fall back to the run's removal count.
     /// </summary>
     internal static int EstimateShopRemovalCost(int shopRemovedCardCount, int lastShopRemovalCost)
@@ -2235,26 +2367,12 @@ if (page.State.ShopRemovedCardCount >= ChaosShopLogic.ShopRemovalLimit)
             ? lastShopRemovalCost + ShopRemovalCostStep
             : ShopRemovalBaseCost + (ShopRemovalCostStep * Math.Max(0, shopRemovedCardCount));
 
-    /// <summary>
-    /// "80" parses directly; separator noise ("8 0", "80信用点") falls back to digits. Only two
-    /// or three digit values are accepted: a single digit is far more likely an OCR misread than
-    /// a real removal price (the first removal already costs 80).
-    /// </summary>
-    internal static int? ParseRemovalCost(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return null;
-        }
-
-        var digits = new string(text.Where(char.IsDigit).ToArray());
-        return digits.Length is 2 or 3 && int.TryParse(digits, out var cost)
-            ? cost
-            : null;
-    }
-
+    // Python _get_card_reward_priority (utils.py:105)：卡牌奖励优先级（Python「卡牌奖励优先级」=
+    // C#「奖励页卡牌列表」），⚙「刷初始卡牌」非空时置顶。卡牌奖励、卡牌分配、商店卡牌共用。
     private static IReadOnlyList<string> GetCardRewardPriority(ChaosModePage page)
-        => page.Context.Config.GetStringList(ChaosModeConfigSchema.RewardPageCardListKey);
+        => ChaosCardFlowLogic.BuildCardRewardPriority(
+            page.Context.Config.GetStringList(ChaosModeConfigSchema.RewardPageCardListKey),
+            GetInitialCardName(page));
 
     private static void RecordNeutralCard(ChaosModePage page)
     {
@@ -2279,42 +2397,6 @@ if (page.State.ShopRemovedCardCount >= ChaosShopLogic.ShopRemovalLimit)
         }
     }
 
-    /// <summary>
-    /// A card only needs meditation when it was actually flashed and the result is not the one
-    /// named in 闪光优先级. An unflashed card never counts, and once every configured card has
-    /// its desired flash the rest screen must not spend credits on meditation again.
-    /// </summary>
-    private static void UpdateMeditationStateFromSelectedFlash(
-        ChaosModePage page,
-        ChaosCardInfo selected,
-        IReadOnlyList<string> flashPriority)
-    {
-        EnsureMeditationState(page);
-        if (selected.Name.Length == 0)
-        {
-            return;
-        }
-
-        foreach (var configuredName in page.State.MeditationCards.Keys.ToArray())
-        {
-            var matched = selected.Name.Contains(configuredName, StringComparison.Ordinal)
-                          || configuredName.Contains(selected.Name, StringComparison.Ordinal)
-                          || EditDistanceWithin(selected.Name, configuredName, 1);
-            if (!matched)
-            {
-                continue;
-            }
-
-            var satisfied = flashPriority.Any(entry =>
-                !string.IsNullOrWhiteSpace(entry)
-                && ChaosCardRecognition.MatchesFlashPriority(selected, entry));
-            page.State.MeditationCards[configuredName] = !satisfied;
-            page.Context.LogInfo(
-                $"闪光结果「{selected.Name}」{(satisfied ? "已满足" : "未满足")}闪光优先级 → "
-                + $"「{configuredName}」{(satisfied ? "无需" : "需要")}冥想。",
-                "activity");
-        }
-    }
 
     private static int? GetCurrentHpPercent(ChaosModePage page)
     {
@@ -2338,20 +2420,23 @@ if (page.State.ShopRemovedCardCount >= ChaosShopLogic.ShopRemovalLimit)
         return percent;
     }
 
+    // Python handle_rest (utils.py:4900-4916)：区域内（文字中心在区域里）去首尾空白后全是数字的文字，
+    // 取文字中心离 anchor 中心像素距离最近的那个。原 C# 把像素坐标和相对坐标混在一起算距离，已改正。
     private static int? FindNearestNumericCost(
         ChaosModePage page,
         RelativeRegion region,
         FeatureBox anchor)
     {
-        var anchorX = anchor.CenterX(page.Frame.Width);
-        var anchorY = anchor.CenterY(page.Frame.Height);
+        var anchorX = anchor.X + (anchor.Width / 2d);
+        var anchorY = anchor.Y + (anchor.Height / 2d);
         return FindOcrBoxes(page, region)
-            .Where(line => int.TryParse(line.Text.Trim(), out _))
-            .Select(line => new
+            .Select(line => (Line: line, Text: line.Text.Trim()))
+            .Where(item => IsAsciiDigits(item.Text) && int.TryParse(item.Text, out _))
+            .Select(item => new
             {
-                Cost = int.Parse(line.Text.Trim()),
-                Distance = Math.Pow(line.Region.X + (line.Region.Width / 2d) - anchorX, 2)
-                           + Math.Pow(line.Region.Y + (line.Region.Height / 2d) - anchorY, 2)
+                Cost = int.Parse(item.Text, System.Globalization.CultureInfo.InvariantCulture),
+                Distance = Math.Pow(item.Line.Region.X + (item.Line.Region.Width / 2d) - anchorX, 2)
+                           + Math.Pow(item.Line.Region.Y + (item.Line.Region.Height / 2d) - anchorY, 2)
             })
             .OrderBy(item => item.Distance)
             .Select(item => (int?)item.Cost)

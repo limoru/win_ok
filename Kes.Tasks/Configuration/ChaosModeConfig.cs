@@ -63,9 +63,12 @@ public sealed class ChaosModeConfig
         return RoutePriorityDefaultValues.ToArray();
     }
 
+    // Python _get_config_value 先把列表里的字符串去首尾空白（utils.py:86-90），
+    // 再由 _normalize_route_priority 换掉旧写法 boss → 精英、shop → 商店（utils.py:270）。
     private static IReadOnlyList<string> NormalizeRoutePriority(IEnumerable<string> values)
     {
         var normalized = values
+            .Select(value => (value ?? string.Empty).Trim())
             .Select(value => RoutePriorityAliases.TryGetValue(value, out var alias) ? alias : value)
             .ToArray();
         return normalized.Length > 0 ? normalized : RoutePriorityDefaultValues.ToArray();

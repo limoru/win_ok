@@ -431,7 +431,8 @@ public ValueTask<bool> RunOnceAsync(
 校验分三层：
 
 1. **字段校验**：类型、范围、枚举值、列表元素格式。
-2. **模块校验**：互斥开关和依赖关系，例如“刷初始卡牌”与“刷空档”不能同时开启。
+   - 「名称 + 次数」列表（`TaskConfigValueKind.CountedList`，目前只有「移除卡牌列表」）：每项是卡名 + 次数（1–9），`task-profiles.json` 里存成对象数组 `[{"name":"剑幕","count":1}]`；旧方案里的字符串数组 `["剑幕"]` 按每项 1 次读取（`CountedListValue.TryRead` / `TaskConfigReader.GetCountedList`），保存后改写成新格式。
+2. **模块校验**：互斥开关和依赖关系，例如“刻印专业模式”只在开启“刷装备刻印”时生效。（原来的例子“刷初始卡牌”与“刷空档”互斥已不存在：「刷空档」已按用户决定删除。）
 3. **会话校验**：`UiProfile` 与绑定、任务集合和布局配置是否匹配。
 
 校验结果：

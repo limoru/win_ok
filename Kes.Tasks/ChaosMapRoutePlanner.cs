@@ -56,9 +56,13 @@ public static class ChaosMapRoutePlanner
             return null;
         }
 
-        var priorityWeights = nodeTypePriority
-            .Select((type, index) => new { type, weight = nodeTypePriority.Count - index })
-            .ToDictionary(item => item.type, item => item.weight, StringComparer.Ordinal);
+        // Python dict 推导式：同一类型写了两次时后一项覆盖前一项（ToDictionary 遇到重复键会抛异常）。
+        var priorityWeights = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var index = 0; index < nodeTypePriority.Count; index++)
+        {
+            priorityWeights[nodeTypePriority[index]] = nodeTypePriority.Count - index;
+        }
+
         var highestPriorityWeight = priorityWeights.Count > 0 ? priorityWeights.Values.Max() : 1;
         var shopBonus = highestPriorityWeight * 2;
         var shopInPriority = nodeTypePriority.Contains(ShopType, StringComparer.Ordinal);
@@ -131,15 +135,20 @@ public static class ChaosMapRoutePlanner
 
         var result = BestRouteFrom(currentNode.Id);
         var nextNode = result.Route.Count > 1 ? nodeById[result.Route[1]] : null;
+        // Python dict(zip(...))：重复类型后一项覆盖前一项。
+        var typeCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var index = 0; index < nodeTypePriority.Count; index++)
+        {
+            typeCounts[nodeTypePriority[index]] = result.TypeCounts[index];
+        }
+
         return new ChaosMapRoutePlan(
             nodeTypePriority.ToArray(),
             priorityWeights,
             shopBonus,
             result.WeightedScore,
             result.ShopCount,
-            nodeTypePriority
-                .Select((type, index) => new KeyValuePair<string, int>(type, result.TypeCounts[index]))
-                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal),
+            typeCounts,
             result.SpecialScore,
             result.Route,
             nextNode?.Id,

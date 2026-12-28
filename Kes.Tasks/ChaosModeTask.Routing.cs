@@ -139,9 +139,7 @@ public sealed partial class ChaosModeTask
         Route("settlement", 300,
             page => HasTextAtPoint(page, 0.941, 0.917, "结算"),
             HandleSettlementAsync),
-        Route("destiny-choice", 310,
-            page => HasContainedTextAtPoint(page, 0.499, 0.932, "请选择你的命运"),
-            HandleDestinyChoiceAsync),
+        Route("destiny-choice", 310, HasDestinyPrompt, HandleDestinyChoiceAsync),
         
         
         
@@ -350,8 +348,11 @@ public sealed partial class ChaosModeTask
             return false;
         }
 
-        return FindFeatureOne(page, "taskreward") is not null
-               || RecognizeEventOptions(page).Count > 0;
+        // Python handle_event_task (utils.py:4071-4091)：任务奖励图标在 (0.434, 0.292)-(0.979, 0.688) 内找。
+        // 谓词每帧都算，这里只用原来的 taskreward 一个模板；task_reward2 / taskreward3 / treasure2 / treasure3
+        // 由处理器在本路由内检查，只有这些图标、没有选项的页面由排在后面的 event-task-reward-icon 处理。
+        return RecognizeEventOptions(page).Count > 0
+               || FindFeatureOne(page, "taskreward", EventTaskRewardRegion) is not null;
     }
 
     private static bool IsEquipmentPage(ChaosModePage page)

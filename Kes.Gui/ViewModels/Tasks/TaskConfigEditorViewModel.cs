@@ -75,6 +75,10 @@ public class TaskConfigEditorViewModel : ObservableObject
             case RoutePriorityConfigOptionViewModel route:
                 route.ReplaceItems(ToTextValues(value));
                 break;
+            // 「名称 + 次数」列表：新格式是 CountedListItem 数组，旧方案的字符串列表按每项 1 次载入。
+            case CountedListConfigOptionViewModel counted when CountedListValue.TryRead(value, out var items):
+                counted.ReplaceItems(items);
+                break;
         }
     }
 
@@ -94,6 +98,7 @@ public class TaskConfigEditorViewModel : ObservableObject
             TaskConfigValueKind.Choice => new ChoiceConfigOptionViewModel(descriptor),
             TaskConfigValueKind.StringList when IsRoutePriority(descriptor) => new RoutePriorityConfigOptionViewModel(descriptor),
             TaskConfigValueKind.StringList => new StringListConfigOptionViewModel(descriptor),
+            TaskConfigValueKind.CountedList => new CountedListConfigOptionViewModel(descriptor),
             _ => throw new ArgumentOutOfRangeException(
                 nameof(descriptor),
                 descriptor.Kind,
@@ -142,7 +147,10 @@ public sealed class ChaosModeSettingsViewModel : TaskConfigEditorViewModel
                             && group.DisplayName != ChaosModeConfigSchema.EquipmentGroupName
                             && group.DisplayName != ChaosModeConfigSchema.EngravingGroupName
                             && group.DisplayName != ChaosModeConfigSchema.BrokenLightAndClawGroupName
-                            && group.DisplayName != ChaosModeConfigSchema.SnowboundPromiseGroupName)
+                            && group.DisplayName != ChaosModeConfigSchema.SnowboundPromiseGroupName
+                            && group.DisplayName != ChaosModeConfigSchema.ImmortalHypothesisGroupName
+                            // 「高级设置」单独渲染在页面最底部（默认折叠），不参与常用组的排序。
+                            && group.DisplayName != ChaosModeConfigSchema.AdvancedGroupName)
             .ToArray();
 
         SeasonSelector.PropertyChanged += (_, args) =>
@@ -180,6 +188,12 @@ public sealed class ChaosModeSettingsViewModel : TaskConfigEditorViewModel
         => ChaosModeConfigSchema
             .SeasonContextGroupNames(SeasonSelector.Value)
             .Select(name => Groups.Single(group => group.DisplayName == name))
+            .ToArray();
+
+    /// <summary>不常用的稳定性/调参选项：渲染在页面最底部，默认折叠。</summary>
+    public IReadOnlyList<TaskConfigGroupViewModel> AdvancedGroups
+        => Groups
+            .Where(group => group.DisplayName == ChaosModeConfigSchema.AdvancedGroupName)
             .ToArray();
 
     private T FindOption<T>(string key)

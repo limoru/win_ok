@@ -117,8 +117,13 @@ public sealed class FeatureMatcherTests
         var assetPath = Path.Combine(AppContext.BaseDirectory, "Assets", "ChaosFeatures");
         var catalog = FeatureTemplateCatalog.Load(assetPath);
 
-        Assert.Equal(89, catalog.FeatureNames.Count);
+        // 89 个原有特征 + 从 Python 资源导入的 48 个（不含料理 cooking_*）。
+        Assert.Equal(137, catalog.FeatureNames.Count);
         Assert.Contains("position", catalog.FeatureNames);
+        Assert.Contains("special_marker", catalog.FeatureNames);
+        Assert.Contains("flash_again_free_button", catalog.FeatureNames);
+        Assert.Contains("dispatch_research_empty", catalog.FeatureNames);
+        Assert.DoesNotContain("cooking_bag", catalog.FeatureNames);
         Assert.Contains("activity_flash", catalog.FeatureNames);
         Assert.Equal(2, catalog.GetTemplates("activity_flash").Count);
         Assert.Contains("remove_button_enabled", catalog.FeatureNames);

@@ -1030,6 +1030,15 @@
                                                         <TextBlock Text="保存截图" VerticalAlignment="Center" />
                                                     </StackPanel>
                                                 </Button>
+                                                <Button Click="DeveloperAnnotationButton_Click"
+                                                        Style="{StaticResource BaseButton}"
+                                                        ToolTip="打开 1:1 窗口标注截图、图片、决策快照或已保存的标注"
+                                                        AutomationProperties.AutomationId="DeveloperAnnotationButton">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <iconPacks:PackIconLucide Kind="Crosshair" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,7,0" />
+                                                        <TextBlock Text="截图标注" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
                                                 <Border Padding="9,4"
                                                         Background="#0C000000"
                                                         CornerRadius="5"

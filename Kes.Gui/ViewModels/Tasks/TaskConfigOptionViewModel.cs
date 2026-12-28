@@ -168,6 +168,11 @@ public sealed class StringListConfigOptionViewModel : TaskConfigOptionViewModel
         }
     }
 
+    /// <summary>鼠标悬停时显示的完整列表（每项一行），不用点进编辑窗口就能看到配置了什么。</summary>
+    public string ToolTipText => Items.Count == 0
+        ? "未配置"
+        : string.Join("\n", Items.Select(item => item.Value));
+
     public void ReplaceItems(IEnumerable<string> values)
     {
         Items.Clear();
@@ -178,9 +183,153 @@ public sealed class StringListConfigOptionViewModel : TaskConfigOptionViewModel
 
         OnPropertyChanged(nameof(ItemCount));
         OnPropertyChanged(nameof(Summary));
+        OnPropertyChanged(nameof(ToolTipText));
     }
 
     public override object GetValue() => Items.Select(item => item.Value).ToArray();
+}
+
+/// <summary>
+/// 「名称 + 次数」列表（<see cref="TaskConfigValueKind.CountedList"/>，例如「移除卡牌列表」）。
+/// 值是 <see cref="CountedListItem"/> 数组；载入旧方案的字符串列表时每项 1 次。
+/// </summary>
+public sealed class CountedListConfigOptionViewModel : TaskConfigOptionViewModel
+{
+    public CountedListConfigOptionViewModel(TaskConfigOptionDescriptor descriptor)
+        : base(descriptor)
+    {
+        Maximum = Math.Max(CountedListValue.MinimumCount, descriptor.Maximum ?? 9);
+        Items = new ObservableCollection<CountedListItemViewModel>();
+        ReplaceItems(CountedListValue.TryRead(descriptor.DefaultValue, out var defaults) ? defaults : []);
+    }
+
+    /// <summary>每项次数的上限（下限 1）。</summary>
+    public int Maximum { get; }
+
+    public ObservableCollection<CountedListItemViewModel> Items { get; }
+    public int ItemCount => Items.Count;
+    public int TotalCount => Items.Sum(item => item.Count);
+
+    public string Summary
+    {
+        get
+        {
+            if (Items.Count == 0)
+            {
+                return "未配置";
+            }
+
+            var preview = string.Join(" / ", Items.Take(2).Select(item => $"{item.Name}×{item.Count}"));
+            return Items.Count > 2
+                ? $"{preview} 等 {Items.Count} 项"
+                : preview;
+        }
+    }
+
+    /// <summary>鼠标悬停时显示的完整列表（名称×次数，每项一行）。</summary>
+    public string ToolTipText => Items.Count == 0
+        ? "未配置"
+        : string.Join("\n", Items.Select(item => $"{item.Name} × {item.Count}"));
+
+    public void ReplaceItems(IEnumerable<CountedListItem> values)
+    {
+        Items.Clear();
+        foreach (var value in values)
+        {
+            Items.Add(new CountedListItemViewModel(value.Name, value.Count, Maximum));
+        }
+
+        OnPropertyChanged(nameof(ItemCount));
+        OnPropertyChanged(nameof(TotalCount));
+        OnPropertyChanged(nameof(Summary));
+        OnPropertyChanged(nameof(ToolTipText));
+    }
+
+    public override object GetValue()
+        => Items.Select(item => new CountedListItem(item.Name, item.Count)).ToArray();
+}
+
+/// <summary>「名称 + 次数」列表的一行：名称文本框 + 次数数字框（1 到上限）。</summary>
+public sealed class CountedListItemViewModel : ObservableObject
+{
+    private string _name;
+    private int _count;
+    private string _countText;
+    private bool _hasError;
+
+    public CountedListItemViewModel(string name, int count, int maximum)
+    {
+        _name = name ?? string.Empty;
+        Maximum = Math.Max(CountedListValue.MinimumCount, maximum);
+        _count = Math.Clamp(count, CountedListValue.MinimumCount, Maximum);
+        _countText = _count.ToString(CultureInfo.InvariantCulture);
+    }
+
+    public int Maximum { get; }
+
+    public string Name
+    {
+        get => _name;
+        set => SetProperty(ref _name, value ?? string.Empty);
+    }
+
+    /// <summary>最后一次有效的次数；输入无效时保持不变并标记 <see cref="HasError"/>。</summary>
+    public int Count => _count;
+
+    public string CountText
+    {
+        get => _countText;
+        set
+        {
+            if (!SetProperty(ref _countText, value))
+            {
+                return;
+            }
+
+            if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+                && parsed >= CountedListValue.MinimumCount
+                && parsed <= Maximum)
+            {
+                SetCount(parsed);
+                HasError = false;
+            }
+            else
+            {
+                HasError = true;
+            }
+        }
+    }
+
+    public bool HasError
+    {
+        get => _hasError;
+        private set => SetProperty(ref _hasError, value);
+    }
+
+    public bool CanIncrease => _count < Maximum;
+    public bool CanDecrease => _count > CountedListValue.MinimumCount;
+
+    public void Increase() => ApplyCount(_count + 1);
+
+    public void Decrease() => ApplyCount(_count - 1);
+
+    private void ApplyCount(int value)
+    {
+        var clamped = Math.Clamp(value, CountedListValue.MinimumCount, Maximum);
+        SetCount(clamped);
+        _countText = clamped.ToString(CultureInfo.InvariantCulture);
+        OnPropertyChanged(nameof(CountText));
+        HasError = false;
+    }
+
+    private void SetCount(int value)
+    {
+        if (SetProperty(ref _count, value, nameof(Count)))
+        {
+            OnPropertyChanged(nameof(CanIncrease));
+            OnPropertyChanged(nameof(CanDecrease));
+        }
+    }
 }
 
 public sealed class StringListItemViewModel : ObservableObject

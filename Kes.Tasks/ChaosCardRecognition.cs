@@ -3,6 +3,10 @@ using Automation.Core.Vision;
 
 namespace Kes.Tasks;
 
+/// <param name="Selected">
+/// 卡组列表里外框亮金边（已选中）。只有 <see cref="ChaosCardRecognition.RecognizeDeck"/> 会判断，
+/// 对应 Python card["selected"]（_mark_selected_card_by_gold_border）。
+/// </param>
 public sealed record ChaosCardInfo(
     string Name,
     string Type,
@@ -11,13 +15,29 @@ public sealed record ChaosCardInfo(
     double Confidence,
     double X,
     double Y,
-    double FeatureX);
+    double FeatureX,
+    bool Selected = false,
+    double GoldBorderScore = 0);
 
 /// <summary>
-/// 普通卡牌选择页面的 OCR/特征识别。只处理当前可见卡牌，不包含滚动、冥想或赛季规则。
+/// 普通卡牌选择页面的 OCR/特征识别（Python r.card-recognition）。只处理当前可见卡牌，
+/// 滚动、冥想和配置规则在 ChaosModeTask.CardFlow.cs。
 /// </summary>
 public static class ChaosCardRecognition
 {
+    /// <summary>Python _mark_selected_card_by_gold_border 的 threshold 默认值。</summary>
+    private const double GoldBorderThreshold = 0.25;
+
+    private const double GoldBorderStrongEdge = 0.08;
+
+    /// <summary>Python recognize_cards_in_deck 的 name_only_feature_thresholds（咒术卡只看名称）。</summary>
+    private static readonly IReadOnlyDictionary<string, double> DeckNameOnlyThresholds =
+        new Dictionary<string, double>(StringComparer.Ordinal)
+        {
+            ["hex_in_deck"] = 0.90,
+            ["hex_in_deck_tw"] = 0.90
+        };
+
     private static readonly FeatureSearchRegion DefaultRegion = new(0.021, 0.172, 0.988, 0.432);
     private static readonly FeatureSearchRegion DeckRegion = new(0.274, 0.108, 0.929, 0.874);
 
@@ -56,6 +76,8 @@ public static class ChaosCardRecognition
             nameOffsets: (-0.0150, -0.0635, 0.1450, -0.0175),
             typeOffsets: (0.0120, -0.0205, 0.1090, 0.0245),
             descriptionOffsets: (-0.0565, 0.1190, 0.1495, 0.4900),
+            // 有意差异：Python recognize_cards (utils.py:620) 没有「类型可空」阈值；C# 的 OCR 在实机
+            // 闪光页截图上读不出类型文字（ChaosModeTaskScreenshotFrameBusTests 的截图），保留 0.90。
             allowEmptyTypeThreshold: 0.90);
 
     public static IReadOnlyList<ChaosCardInfo> RecognizeDeck(
@@ -73,7 +95,9 @@ public static class ChaosCardRecognition
             nameOffsets: (-0.0090, -0.0435, 0.0900, -0.0105),
             typeOffsets: (0.0070, -0.0175, 0.0880, 0.0175),
             descriptionOffsets: (-0.0370, 0.0515, 0.1000, 0.3295),
-            allowEmptyTypeThreshold: 0.90);
+            allowEmptyTypeThreshold: 0.90,
+            nameOnlyThresholds: DeckNameOnlyThresholds,
+            markGoldBorder: true);
 
     private static IReadOnlyList<ChaosCardInfo> RecognizeCore(
         BgraFrame frame,
@@ -85,7 +109,9 @@ public static class ChaosCardRecognition
         (double Left, double Top, double Right, double Bottom) nameOffsets,
         (double Left, double Top, double Right, double Bottom) typeOffsets,
         (double Left, double Top, double Right, double Bottom) descriptionOffsets,
-        double? allowEmptyTypeThreshold = null)
+        double? allowEmptyTypeThreshold = null,
+        IReadOnlyDictionary<string, double>? nameOnlyThresholds = null,
+        bool markGoldBorder = false)
     {
         ArgumentNullException.ThrowIfNull(frame);
         ArgumentNullException.ThrowIfNull(recognized);
@@ -145,12 +171,24 @@ public static class ChaosCardRecognition
 
             var type = RegionText(recognized, frame, typeRegion).Trim();
             var description = RegionText(recognized, frame, descriptionRegion).Trim();
-            if (description.Length == 0
-                || (type.Length == 0
-                    && (allowEmptyTypeThreshold is null
-                        || candidate.Box.Confidence <= allowEmptyTypeThreshold.Value)))
+            // Python _recognize_cards_by_features (utils.py:571-592)：「只看名称」名单里的特征
+            // 置信度够高时，类型、描述缺失也保留；否则描述为空，或类型为空且不是「类型可空」就排除。
+            var allowNameOnly = nameOnlyThresholds is not null
+                                && nameOnlyThresholds.TryGetValue(candidate.FeatureName, out var nameOnlyThreshold)
+                                && candidate.Box.Confidence > nameOnlyThreshold;
+            var allowEmptyType = allowEmptyTypeThreshold is not null
+                                 && candidate.Box.Confidence > allowEmptyTypeThreshold.Value;
+            if (!allowNameOnly
+                && (description.Length == 0 || (type.Length == 0 && !allowEmptyType)))
             {
                 continue;
+            }
+
+            var goldScore = 0d;
+            var selected = false;
+            if (markGoldBorder)
+            {
+                (goldScore, selected) = MeasureGoldBorder(frame, candidate.Box);
             }
 
             cards.Add(new ChaosCardInfo(
@@ -161,10 +199,112 @@ public static class ChaosCardRecognition
                 candidate.Box.Confidence,
                 (nameRegion.Left + nameRegion.Right) / 2,
                 (nameRegion.Top + nameRegion.Bottom) / 2,
-                candidate.Box.X));
+                candidate.Box.X,
+                selected,
+                goldScore));
         }
 
         return cards.OrderBy(card => card.FeatureX).ToArray();
+    }
+
+    /// <summary>
+    /// Python _mark_selected_card_by_gold_border (utils.py:1277)：由特征框中心推出卡牌外框，
+    /// 只量左右两条竖边的金色占比；得分 ≥ 0.25 且两条边都 ≥ 0.08 记为已选中。
+    /// </summary>
+    private static (double Score, bool Selected) MeasureGoldBorder(BgraFrame frame, FeatureBox box)
+    {
+        if (frame.Width <= 0 || frame.Height <= 0 || frame.Pixels.Length == 0)
+        {
+            return (0, false);
+        }
+
+        var width = frame.Width;
+        var height = frame.Height;
+        var bandX = Math.Max(2, (int)Math.Round(width * 0.004));
+        var centerX = box.X + (box.Width / 2d);
+        var centerY = box.Y + (box.Height / 2d);
+        var left = centerX - (width * 0.047);
+        var right = centerX + (width * 0.103);
+        var top = centerY - (height * 0.061);
+        var bottom = centerY + (height * 0.330);
+        var leftRatio = GoldRatio(frame, left - bandX, top, left + bandX, bottom);
+        var rightRatio = GoldRatio(frame, right - bandX, top, right + bandX, bottom);
+        var score = (leftRatio + rightRatio) / 2;
+        var strongEdges = (leftRatio >= GoldBorderStrongEdge ? 1 : 0)
+                          + (rightRatio >= GoldBorderStrongEdge ? 1 : 0);
+        return (score, score >= GoldBorderThreshold && strongEdges == 2);
+    }
+
+    /// <summary>
+    /// 矩形里金色像素的占比：OpenCV HSV（H 0–180）里 H 8–38、S 100–255、V 160–255。
+    /// 四边按 Python round 取整（银行家舍入，与 Math.Round 默认一致）并裁到画面内。
+    /// </summary>
+    private static double GoldRatio(BgraFrame frame, double left, double top, double right, double bottom)
+    {
+        var x1 = Math.Clamp((int)Math.Round(left), 0, frame.Width);
+        var x2 = Math.Clamp((int)Math.Round(right), 0, frame.Width);
+        var y1 = Math.Clamp((int)Math.Round(top), 0, frame.Height);
+        var y2 = Math.Clamp((int)Math.Round(bottom), 0, frame.Height);
+        if (x2 <= x1 || y2 <= y1)
+        {
+            return 0;
+        }
+
+        var gold = 0;
+        for (var y = y1; y < y2; y++)
+        {
+            var offset = (y * frame.Stride) + (x1 * 4);
+            for (var x = x1; x < x2; x++)
+            {
+                if (IsGoldPixel(frame.Pixels[offset], frame.Pixels[offset + 1], frame.Pixels[offset + 2]))
+                {
+                    gold++;
+                }
+
+                offset += 4;
+            }
+        }
+
+        return (double)gold / ((x2 - x1) * (y2 - y1));
+    }
+
+    private static bool IsGoldPixel(byte blue, byte green, byte red)
+    {
+        var max = Math.Max(red, Math.Max(green, blue));
+        var min = Math.Min(red, Math.Min(green, blue));
+        if (max < 160 || max == 0)
+        {
+            return false;
+        }
+
+        var delta = max - min;
+        var saturation = (int)Math.Round(255d * delta / max);
+        if (saturation < 100 || delta == 0)
+        {
+            return false;
+        }
+
+        double hue;
+        if (max == red)
+        {
+            hue = 60d * (green - blue) / delta;
+        }
+        else if (max == green)
+        {
+            hue = 120d + (60d * (blue - red) / delta);
+        }
+        else
+        {
+            hue = 240d + (60d * (red - green) / delta);
+        }
+
+        if (hue < 0)
+        {
+            hue += 360;
+        }
+
+        var opencvHue = (int)Math.Round(hue / 2);
+        return opencvHue is >= 8 and <= 38;
     }
 
     public static ChaosCardInfo? ChooseByFlashPriority(

@@ -152,6 +152,14 @@ internal sealed class WindowsGraphicsCaptureSource : IDisposable
             var frame = _framePool!.TryGetNextFrame();
             if (frame is not null)
             {
+                // 帧池里最多排着 2 张，TryGetNextFrame 先给最早的那张。把排着的都取出来、
+                // 只留最新一张，免得拿到调用之前合成的旧画面（例如点击之前的画面）。
+                while (_framePool.TryGetNextFrame() is { } newer)
+                {
+                    frame.Dispose();
+                    frame = newer;
+                }
+
                 return frame;
             }
 

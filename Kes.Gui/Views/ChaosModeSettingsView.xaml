@@ -101,7 +101,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="{Binding Summary}"
-                               ToolTip="{Binding Summary}"
+                               ToolTip="{Binding ToolTipText}"
                                TextTrimming="CharacterEllipsis"
                                VerticalAlignment="Center" />
                     <Button Grid.Column="1"
@@ -116,6 +116,37 @@
                     <Run Text="共 " />
                     <Run Text="{Binding ItemCount, Mode=OneWay}" />
                     <Run Text=" 项，点击编辑列表查看完整 OCR 文本。" />
+                </TextBlock>
+            </StackPanel>
+        </DataTemplate>
+
+        <!-- 「名称 + 次数」列表（移除卡牌列表）：摘要 + 编辑窗口，窗口里每项是卡名文本框 + 次数数字框。 -->
+        <DataTemplate DataType="{x:Type tasks:CountedListConfigOptionViewModel}">
+            <StackPanel Width="420"
+                        HorizontalAlignment="Left">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="{Binding Summary}"
+                               ToolTip="{Binding ToolTipText}"
+                               TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center" />
+                    <Button Grid.Column="1"
+                            Content="编辑列表"
+                            Margin="10,0,0,0"
+                            Style="{StaticResource BaseButton}"
+                            Tag="{Binding}"
+                            Click="EditCountedListButton_Click" />
+                </Grid>
+                <TextBlock Margin="0,4,0,0"
+                           Style="{StaticResource CaptionText}">
+                    <Run Text="共 " />
+                    <Run Text="{Binding ItemCount, Mode=OneWay}" />
+                    <Run Text=" 项，合计 " />
+                    <Run Text="{Binding TotalCount, Mode=OneWay}" />
+                    <Run Text=" 次；点击编辑列表修改卡名和次数。" />
                 </TextBlock>
             </StackPanel>
         </DataTemplate>        <DataTemplate DataType="{x:Type tasks:RoutePriorityConfigOptionViewModel}">
@@ -391,6 +422,9 @@
         <ItemsControl ItemsSource="{Binding ContentGroups}"
                       ItemTemplate="{StaticResource ConfigGroupTemplate}" />
         <ItemsControl ItemsSource="{Binding VisibleContextGroups}"
+                      ItemTemplate="{StaticResource ConfigGroupTemplate}" />
+        <!-- 不常用：稳定性/调参等，默认折叠，放在最底部 -->
+        <ItemsControl ItemsSource="{Binding AdvancedGroups}"
                       ItemTemplate="{StaticResource ConfigGroupTemplate}" />
     </StackPanel>
 </UserControl>

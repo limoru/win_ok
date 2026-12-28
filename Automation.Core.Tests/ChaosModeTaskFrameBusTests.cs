@@ -70,7 +70,8 @@ public sealed class ChaosModeTaskFrameBusTests
     [Fact]
     public async Task BossEquipmentRewardClaimsBeforeChoiceAndMemberAllocation()
     {
-        var frame = CreateUniformFrame(50);
+        // 装备页按第 1 号主战员一行的实时颜色刷新装备位：把空槽检测点涂成空槽色，3 个位都读成空。
+        var frame = PaintFirstMemberEquipmentSlotsEmpty(CreateUniformFrame(50));
         var matcher = new FixedFeatureMatcher(
             new Dictionary<string, IReadOnlyList<FeatureBox>>
             {
@@ -107,6 +108,7 @@ public sealed class ChaosModeTaskFrameBusTests
             featureMatcher: matcher,
             frameSamples: samples);
         var task = new ChaosModeTask(useFrameDispatchBus: true);
+        task.RunState.EquipmentRandom = new FirstChoiceRandom();
 
         Assert.True(await task.RunOnceAsync(context, cancellation.Token));
         await input.WaitForClickCountAsync(1);
@@ -956,7 +958,8 @@ public sealed class ChaosModeTaskFrameBusTests
     [Fact]
     public async Task InactiveEquipmentConfirmDispatchesToEquipmentConsumerWithoutError()
     {
-        var frame = CreateUniformFrame(150);
+        // 装备页按第 1 号主战员一行的实时颜色刷新装备位：把空槽检测点涂成空槽色，3 个位都读成空。
+        var frame = PaintFirstMemberEquipmentSlotsEmpty(CreateUniformFrame(150));
         var matcher = new FixedFeatureMatcher(
             new Dictionary<string, IReadOnlyList<FeatureBox>>
             {
@@ -978,6 +981,7 @@ public sealed class ChaosModeTaskFrameBusTests
             ocr: new StaticOcrProvider(EquipmentInstallResult()),
             featureMatcher: matcher);
         var task = new ChaosModeTask(useFrameDispatchBus: true);
+        task.RunState.EquipmentRandom = new FirstChoiceRandom();
 
         Assert.True(await task.RunOnceAsync(context, cancellation.Token));
         await input.WaitForClickCountAsync(1);
@@ -1036,7 +1040,8 @@ public sealed class ChaosModeTaskFrameBusTests
     [Fact]
     public async Task EquipmentConfirmIsNotBlockedByPreviousMemberSelectionAction()
     {
-        var frame = CreateUniformFrame(50);
+        // 装备页按第 1 号主战员一行的实时颜色刷新装备位：把空槽检测点涂成空槽色，3 个位都读成空。
+        var frame = PaintFirstMemberEquipmentSlotsEmpty(CreateUniformFrame(50));
         var matcher = new FixedFeatureMatcher(
             new Dictionary<string, IReadOnlyList<FeatureBox>>
             {
@@ -1062,6 +1067,7 @@ public sealed class ChaosModeTaskFrameBusTests
             ocr: new RecordingOcrProvider(_ => queuedOcr.Dequeue()),
             featureMatcher: matcher);
         var task = new ChaosModeTask(useFrameDispatchBus: true);
+        task.RunState.EquipmentRandom = new FirstChoiceRandom();
 
         Assert.True(await task.RunOnceAsync(context, cancellation.Token));
         await input.WaitForClickCountAsync(1);
@@ -1136,7 +1142,8 @@ public sealed class ChaosModeTaskFrameBusTests
     [Fact]
     public async Task EquipmentChoiceToInstallStageIsNotBlockedByPriorActionBoundary()
     {
-        var frame = CreateUniformFrame(50);
+        // 装备页按第 1 号主战员一行的实时颜色刷新装备位：把空槽检测点涂成空槽色，3 个位都读成空。
+        var frame = PaintFirstMemberEquipmentSlotsEmpty(CreateUniformFrame(50));
         var matcher = new FixedFeatureMatcher(
             new Dictionary<string, IReadOnlyList<FeatureBox>>
             {
@@ -1162,6 +1169,7 @@ public sealed class ChaosModeTaskFrameBusTests
             ocr: new RecordingOcrProvider(_ => queuedOcr.Dequeue()),
             featureMatcher: matcher);
         var task = new ChaosModeTask(useFrameDispatchBus: true);
+        task.RunState.EquipmentRandom = new FirstChoiceRandom();
 
         Assert.True(await task.RunOnceAsync(context, cancellation.Token));
         await input.WaitForClickCountAsync(1);
@@ -1181,7 +1189,8 @@ public sealed class ChaosModeTaskFrameBusTests
     [Fact]
     public async Task EquipmentChoiceWaitsForMisreadInstallPageWithoutReclickingCandidate()
     {
-        var frame = CreateUniformFrame(50);
+        // 装备页按第 1 号主战员一行的实时颜色刷新装备位：把空槽检测点涂成空槽色，3 个位都读成空。
+        var frame = PaintFirstMemberEquipmentSlotsEmpty(CreateUniformFrame(50));
         var matcher = new FixedFeatureMatcher(
             new Dictionary<string, IReadOnlyList<FeatureBox>>
             {
@@ -1208,6 +1217,7 @@ public sealed class ChaosModeTaskFrameBusTests
             ocr: new RecordingOcrProvider(_ => queuedOcr.Dequeue()),
             featureMatcher: matcher);
         var task = new ChaosModeTask();
+        task.RunState.EquipmentRandom = new FirstChoiceRandom();
 
         Assert.True(await task.RunOnceAsync(context, cancellation.Token));
         Assert.Single(input.Clicks);
@@ -1402,6 +1412,31 @@ public sealed class ChaosModeTaskFrameBusTests
         }
 
         return new BgraFrame(1600, 900, pixels);
+    }
+
+    /// <summary>
+    /// 把第 1 号主战员（等级标签 980,330,20x20）3 个装备位的空槽检测点涂成空槽色 (15, 15, 15)，
+    /// 让安装装备界面按 Python _member_equipment_qualities 读到「3 个位都空」。
+    /// </summary>
+    private static BgraFrame PaintFirstMemberEquipmentSlotsEmpty(BgraFrame frame)
+    {
+        foreach (var (emptyX, emptyY, _, _) in ChaosEquipmentLogic.MemberSlotProbePoints(990d / frame.Width, 340d / frame.Height))
+        {
+            var x = Math.Clamp((int)Math.Round(emptyX * frame.Width), 0, frame.Width - 1);
+            var y = Math.Clamp((int)Math.Round(emptyY * frame.Height), 0, frame.Height - 1);
+            var offset = (y * frame.Stride) + (x * 4);
+            frame.Pixels[offset] = 15;
+            frame.Pixels[offset + 1] = 15;
+            frame.Pixels[offset + 2] = 15;
+        }
+
+        return frame;
+    }
+
+    /// <summary>装备页的 random.choice 固定选第一个，让断言稳定。</summary>
+    private sealed class FirstChoiceRandom : Random
+    {
+        public override int Next(int maxValue) => 0;
     }
     private static OcrFrameResult EventOptionsResult()
         => new(

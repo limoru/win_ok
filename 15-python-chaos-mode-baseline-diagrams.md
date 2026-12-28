@@ -160,7 +160,7 @@ flowchart TD
 - `handle_settlement`（#40）和 `handle_enter`（#55）是两个状态重置枢纽（分别调用 `reset_layer_status`/`reset_mission_status`），但两者在顺序上相距 15 个处理器，中间夹着命运选择、卡牌奖励、谈判等大量业务页面。
 - `handle_chaos_reward_settlement`（#49）明确标注"优先级高于继续按钮"，但 `handle_continue`（#51）本身也排在比较靠后的位置，中间只隔了 `handle_chaos_reward_claim`（#50）。
 - `handle_season_chaos_initial_page`/`handle_zero_system_initial_page`/`handle_disable_adaptation_distortion`（#52-54）三者都明确标注"优先于进入按钮"，紧贴在 `handle_enter`（#55）之前。
-- `handle_disable_adaptation_distortion`（#54）是一个容易被误读的例外：它内部确实执行了点击（关闭适应畸变开关），但函数返回 `False`，所以不会阻止后续处理器在同一帧继续被尝试——这是 Python 里"命中但不独占本帧"的少数特例，迁移时如果简单理解为"返回 False 就等于没做任何事"会漏掉这个点击动作。
+- `handle_disable_adaptation_distortion`（#54）是一个容易被误读的例外：它内部确实执行了点击（关闭适应畸变开关），但函数返回 `False`，所以不会阻止后续处理器在同一帧继续被尝试——这是 Python 里"命中但不独占本帧"的少数特例，迁移时如果简单理解为"返回 False 就等于没做任何事"会漏掉这个点击动作。（C# 已在批次 R 随「刷空档」功能按用户决定删除这个入口，见迁移账本 #66。）
 - `handle_copy_card_choice`/`handle_skip`/`handle_event_task`/`handle_held_cards_page`/`handle_escape`/`handle_stage_end_data_details`（#67-72）全部集中在队列最末端，是整条链路里优先级最低的一组。
 
 ## 3. 图二：状态字段 ↔ 处理器读写关系图

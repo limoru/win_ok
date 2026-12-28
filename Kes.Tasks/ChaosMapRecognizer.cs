@@ -22,7 +22,10 @@ public static class ChaosMapRecognizer
             ["event_in_map"] = "事件"
         };
 
-    /// <summary>特殊图标归属节点的最大距离；0.035 太宽，图标会被挂到相邻节点上。</summary>
+    /// <summary>
+    /// 特殊图标归属节点的最大距离；0.035 太宽，图标会被挂到相邻节点上。
+    /// 有意差异（C# 既有）：Python utils.py:932 用 0.035。
+    /// </summary>
     private const double SpecialFeatureMaxDistance = 0.02;
 
     private static readonly IReadOnlyDictionary<string, int> SpecialFeaturePriorities =
@@ -34,6 +37,11 @@ public static class ChaosMapRecognizer
             ["hard_in_map"] = -1
         };
 
+    /// <summary>
+    /// Python recognize_map_connections (utils.py:749)。参数默认值与 Python 一致：节点阈值 0.85、
+    /// 亮线覆盖率 0.30、特殊标志阈值 0.65（原 C# 为 0.85，已改回 Python）。
+    /// <paramref name="log"/> 写摘要，<paramref name="detailLog"/> 写逐节点 / 逐连线 / 邻接表等调试细节。
+    /// </summary>
     public static ChaosMapInfo Recognize(
         BgraFrame frame,
         IFeatureMatcher featureMatcher,
@@ -41,7 +49,8 @@ public static class ChaosMapRecognizer
         FeatureSearchRegion? region = null,
         double featureThreshold = 0.85,
         double lineThreshold = 0.30,
-        double specialFeatureThreshold = 0.85)
+        double specialFeatureThreshold = 0.65,
+        Action<string>? detailLog = null)
     {
         ArgumentNullException.ThrowIfNull(frame);
         ArgumentNullException.ThrowIfNull(featureMatcher);
@@ -135,10 +144,14 @@ public static class ChaosMapRecognizer
                     box.CenterY(frame.Height),
                     box.Confidence,
                     null);
-                if (passedFeatureXLimit is null || special.X >= passedFeatureXLimit.Value)
+                if (passedFeatureXLimit is not null && special.X < passedFeatureXLimit.Value)
                 {
-                    specialFeatures.Add(special);
+                    detailLog?.Invoke(
+                        $"小地图特殊标志{featureName}位于已走过区域，X={special.X:0.0000}，排除");
+                    continue;
                 }
+
+                specialFeatures.Add(special);
             }
         }
 
@@ -184,6 +197,7 @@ public static class ChaosMapRecognizer
             node => node.Id,
             _ => (IReadOnlyList<int>)new List<int>());
         var connectionCount = 0;
+        var connections = new List<(int From, int To, double Ratio)>();
         for (var firstIndex = 0; firstIndex < indexedNodes.Count; firstIndex++)
         {
             var first = indexedNodes[firstIndex];
@@ -209,13 +223,19 @@ public static class ChaosMapRecognizer
                 }
 
                 if (HasIntermediateNode(first, second, indexedNodes)
-                    || HasIntermediateSpecialFeature(first, second, deduplicatedSpecials)
-                    || LineBrightnessRatio(frame, first.Candidate, second.Candidate) < lineThreshold)
+                    || HasIntermediateSpecialFeature(first, second, deduplicatedSpecials))
+                {
+                    continue;
+                }
+
+                var brightnessRatio = LineBrightnessRatio(frame, first.Candidate, second.Candidate);
+                if (brightnessRatio < lineThreshold)
                 {
                     continue;
                 }
 
                 ((List<int>)adjacency[first.Id]).Add(second.Id);
+                connections.Add((first.Id, second.Id, brightnessRatio));
                 connectionCount++;
             }
         }
@@ -230,6 +250,30 @@ public static class ChaosMapRecognizer
                 node.SpecialFeatures))
             .ToArray();
         log?.Invoke($"小地图识别到{nodes.Length}个节点、{connectionCount}条亮线连接。");
+        if (detailLog is not null)
+        {
+            // Python utils.py:1051-1065 的逐节点、逐连线和邻接表日志。
+            foreach (var node in indexedNodes)
+            {
+                detailLog(
+                    $"小地图节点{node.Id}: 类型={node.Candidate.NodeType}，第{node.Column + 1}列第{node.Row}个，"
+                    + $"位置=({node.Candidate.X:0.0000}, {node.Candidate.Y:0.0000})，特征={node.Candidate.FeatureName}，"
+                    + $"置信度={node.Candidate.Confidence:0.0000}，"
+                    + $"特殊标志=[{string.Join(", ", node.SpecialFeatures.Select(feature => feature.FeatureName))}]，"
+                    + $"特殊优先级={node.SpecialFeatures.Sum(feature => feature.Priority)}");
+            }
+
+            foreach (var (from, to, ratio) in connections)
+            {
+                detailLog($"小地图连接: 节点{from} -> 节点{to}，亮线覆盖率={ratio:P2}");
+            }
+
+            detailLog(
+                "小地图有向邻接关系: {"
+                + string.Join(", ", adjacency.Select(pair => $"{pair.Key}: [{string.Join(", ", pair.Value)}]"))
+                + "}");
+        }
+
         return new ChaosMapInfo(nodes, adjacency);
     }
 

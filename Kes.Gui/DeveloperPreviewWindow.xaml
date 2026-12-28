@@ -13,10 +13,62 @@
         SnapsToDevicePixels="True"
         KeyDown="Window_KeyDown"
         AutomationProperties.AutomationId="DeveloperLargePreviewWindow">
+    <Window.Resources>
+        <Style x:Key="SidebarSectionTitle" TargetType="{x:Type TextBlock}">
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style x:Key="SidebarFieldLabel" TargetType="{x:Type TextBlock}">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="#C8FFFFFF" />
+            <Setter Property="Margin" Value="0,0,0,4" />
+        </Style>
+        <Style x:Key="SidebarCheckBox" TargetType="{x:Type CheckBox}">
+            <Setter Property="Foreground" Value="#D8FFFFFF" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Margin" Value="0,0,0,6" />
+        </Style>
+        <Style x:Key="SidebarRadioButton" TargetType="{x:Type RadioButton}">
+            <Setter Property="Foreground" Value="#D8FFFFFF" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Margin" Value="0,0,18,0" />
+        </Style>
+        <Style x:Key="AnnotationListItem" TargetType="{x:Type ListBoxItem}">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Margin" Value="0,0,0,4" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type ListBoxItem}">
+                        <Border x:Name="ItemRoot"
+                                Background="#12FFFFFF"
+                                BorderBrush="Transparent"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                SnapsToDevicePixels="True">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ItemRoot" Property="Background" Value="#20FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="ItemRoot" Property="Background" Value="#330067C0" />
+                                <Setter TargetName="ItemRoot" Property="BorderBrush" Value="#FF3AA0FF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
     <Grid>
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="330" />
+            <ColumnDefinition Width="360" />
         </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
             <RowDefinition Height="52" />
@@ -50,10 +102,19 @@
                                    FontSize="14"
                                    FontWeight="SemiBold"
                                    Foreground="White" />
-                        <TextBlock Text="{Binding DeveloperPreviewTargetText}"
+                        <TextBlock x:Name="HeaderTargetText"
+                                   Text="{Binding DeveloperPreviewTargetText}"
                                    Style="{StaticResource CaptionText}"
                                    Foreground="#A8FFFFFF"
                                    Margin="0,2,0,0" />
+                        <TextBlock x:Name="HeaderSourceText"
+                                   Style="{StaticResource CaptionText}"
+                                   Foreground="#A8FFFFFF"
+                                   TextTrimming="CharacterEllipsis"
+                                   MaxWidth="700"
+                                   Margin="0,2,0,0"
+                                   Visibility="Collapsed"
+                                   AutomationProperties.AutomationId="DeveloperLargePreviewHeaderSource" />
                     </StackPanel>
                 </StackPanel>
 
@@ -63,10 +124,18 @@
                         Padding="12,6"
                         Margin="14,0"
                         VerticalAlignment="Center">
-                    <TextBlock Text="{Binding DeveloperFrameInfoText}"
-                               FontFamily="Consolas"
-                               FontSize="12"
-                               Foreground="#D8FFFFFF" />
+                    <Grid>
+                        <TextBlock x:Name="HeaderFrameInfoText"
+                                   Text="{Binding DeveloperFrameInfoText}"
+                                   FontFamily="Consolas"
+                                   FontSize="12"
+                                   Foreground="#D8FFFFFF" />
+                        <TextBlock x:Name="HeaderImageInfoText"
+                                   FontFamily="Consolas"
+                                   FontSize="12"
+                                   Foreground="#D8FFFFFF"
+                                   Visibility="Collapsed" />
+                    </Grid>
                 </Border>
 
                 <Button Grid.Column="2"
@@ -101,7 +170,6 @@
                   MouseLeftButtonUp="PreviewSurface_MouseLeftButtonUp"
                   MouseRightButtonDown="PreviewSurface_MouseRightButtonDown">
                 <Image x:Name="LargePreviewImage"
-                       Source="{Binding DeveloperPreviewImage}"
                        Stretch="Fill"
                        SnapsToDevicePixels="True"
                        AutomationProperties.AutomationId="DeveloperLargePreviewImage"
@@ -147,6 +215,11 @@
                         VerticalAlignment="Center"
                         IsHitTestVisible="False" />
 
+                <Image x:Name="SnapshotOverlayImage"
+                       Stretch="Fill"
+                       IsHitTestVisible="False"
+                       AutomationProperties.AutomationId="DeveloperLargePreviewSnapshotOverlay" />
+
                 <Canvas x:Name="MatchCandidatesCanvas"
                         IsHitTestVisible="False"
                         AutomationProperties.AutomationId="DeveloperLargePreviewMatchCandidates" />
@@ -154,6 +227,11 @@
                 <Canvas x:Name="OcrBoxCanvas"
                         IsHitTestVisible="False"
                         AutomationProperties.AutomationId="DeveloperLargePreviewOcrBoxes" />
+
+                <Image x:Name="AnnotationOverlayImage"
+                       Stretch="Fill"
+                       IsHitTestVisible="False"
+                       AutomationProperties.AutomationId="DeveloperLargePreviewAnnotationOverlay" />
 
                 <Canvas x:Name="LargeOverlayCanvas"
                         IsHitTestVisible="False">
@@ -167,6 +245,18 @@
                                StrokeThickness="2"
                                Fill="#20FFB020"
                                Visibility="Collapsed" />
+                    <Canvas x:Name="PendingPointMarker"
+                            Visibility="Collapsed">
+                        <Ellipse Canvas.Left="-11"
+                                 Canvas.Top="-11"
+                                 Width="22"
+                                 Height="22"
+                                 Stroke="#FF00D5FF"
+                                 StrokeThickness="2"
+                                 Fill="#2600D5FF" />
+                        <Line X1="-20" X2="20" Y1="0" Y2="0" Stroke="#FF00D5FF" StrokeThickness="1" />
+                        <Line X1="0" X2="0" Y1="-20" Y2="20" Stroke="#FF00D5FF" StrokeThickness="1" />
+                    </Canvas>
                     <Line x:Name="CursorVerticalLine"
                           Stroke="#E600D5FF"
                           StrokeThickness="1"
@@ -179,23 +269,95 @@
             </Grid>
         </ScrollViewer>
 
+        <TextBlock x:Name="EmptyImageHintText"
+                   Grid.Row="1"
+                   Grid.Column="0"
+                   Text="还没有图片：在主界面截图，或用右侧「图片来源」打开图片、决策快照或标注文件夹。"
+                   Foreground="#A8FFFFFF"
+                   FontSize="13"
+                   TextWrapping="Wrap"
+                   MaxWidth="420"
+                   HorizontalAlignment="Center"
+                   VerticalAlignment="Center"
+                   IsHitTestVisible="False"
+                   Visibility="Collapsed" />
+
         <Border Grid.Row="1"
                 Grid.Column="1"
                 Background="#FF0B131C"
                 BorderBrush="#1FFFFFFF"
                 BorderThickness="1,0,0,0">
-            <ScrollViewer VerticalScrollBarVisibility="Auto"
+            <ScrollViewer x:Name="SidebarScrollViewer"
+                          VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Margin="14">
-                    <TextBlock Text="标注"
-                               FontSize="14"
-                               FontWeight="SemiBold"
-                               Foreground="White" />
-                    <TextBlock Text="在图片上按住鼠标左键拖出区域；右键清除。"
+                    <TextBlock Text="图片来源" Style="{StaticResource SidebarSectionTitle}" />
+                    <UniformGrid Columns="2" Margin="0,8,0,0">
+                        <Button Content="当前截图"
+                                Style="{StaticResource BaseButton}"
+                                Margin="0,0,5,6"
+                                Click="UseCaptureSourceButton_Click"
+                                AutomationProperties.AutomationId="DeveloperLargePreviewUseCaptureButton" />
+                        <Button Content="打开图片…"
+                                Style="{StaticResource BaseButton}"
+                                Margin="5,0,0,6"
+                                Click="OpenImageButton_Click"
+                                AutomationProperties.AutomationId="DeveloperLargePreviewOpenImageButton" />
+                        <Button Content="打开决策快照…"
+                                Style="{StaticResource BaseButton}"
+                                Margin="0,0,5,0"
+                                Click="OpenDecisionSnapshotButton_Click"
+                                AutomationProperties.AutomationId="DeveloperLargePreviewOpenSnapshotButton" />
+                        <Button Content="打开标注…"
+                                Style="{StaticResource BaseButton}"
+                                Margin="5,0,0,0"
+                                Click="OpenAnnotationButton_Click"
+                                AutomationProperties.AutomationId="DeveloperLargePreviewOpenAnnotationButton" />
+                    </UniformGrid>
+                    <TextBlock x:Name="AnnotationSourceText"
+                               AutomationProperties.AutomationId="DeveloperLargePreviewSourceInfo"
+                               Text="来源：当前截图"
+                               Style="{StaticResource CaptionText}"
+                               Foreground="#B8FFFFFF"
+                               TextWrapping="Wrap"
+                               Margin="0,8,0,6" />
+                    <StackPanel x:Name="SnapshotOptionsPanel" Visibility="Collapsed">
+                        <CheckBox x:Name="ShowSnapshotRegionsCheckBox"
+                                  Content="显示程序判断区域（虚线，只读）"
+                                  IsChecked="True"
+                                  Style="{StaticResource SidebarCheckBox}"
+                                  Click="SnapshotOverlayOption_Click"
+                                  AutomationProperties.AutomationId="DeveloperLargePreviewShowSnapshotRegions" />
+                        <CheckBox x:Name="ShowSnapshotOcrCheckBox"
+                                  Content="显示快照 OCR 行框"
+                                  IsChecked="False"
+                                  Style="{StaticResource SidebarCheckBox}"
+                                  Click="SnapshotOverlayOption_Click"
+                                  AutomationProperties.AutomationId="DeveloperLargePreviewShowSnapshotOcr" />
+                    </StackPanel>
+
+                    <Border Height="1" Background="#1FFFFFFF" Margin="0,8,0,14" />
+
+                    <TextBlock Text="标注" Style="{StaticResource SidebarSectionTitle}" />
+                    <TextBlock Text="框选区域：按住左键拖出；标点：单击位置（按住可微调）。右键或 Esc 取消。"
                                Style="{StaticResource CaptionText}"
                                Foreground="#90FFFFFF"
                                TextWrapping="Wrap"
-                               Margin="0,4,0,10" />
+                               Margin="0,4,0,8" />
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                        <RadioButton x:Name="RegionToolRadio"
+                                     Content="框选区域"
+                                     GroupName="AnnotationTool"
+                                     Style="{StaticResource SidebarRadioButton}"
+                                     Checked="AnnotationTool_Checked"
+                                     AutomationProperties.AutomationId="DeveloperLargePreviewRegionTool" />
+                        <RadioButton x:Name="PointToolRadio"
+                                     Content="标点"
+                                     GroupName="AnnotationTool"
+                                     Style="{StaticResource SidebarRadioButton}"
+                                     Checked="AnnotationTool_Checked"
+                                     AutomationProperties.AutomationId="DeveloperLargePreviewPointTool" />
+                    </StackPanel>
                     <TextBlock x:Name="SelectionInfoText"
                                AutomationProperties.AutomationId="DeveloperLargePreviewSelectionInfo"
                                Text="未选择区域"
@@ -215,7 +377,7 @@
                                AutomationProperties.AutomationId="DeveloperLargePreviewCropPreview"
                                AutomationProperties.Name="裁切预览" />
                     </Border>
-                    <UniformGrid Columns="2" Margin="0,0,0,16">
+                    <UniformGrid Columns="2" Margin="0,0,0,12">
                         <Button Content="裁切保存"
                                 Style="{StaticResource BaseButton}"
                                 Margin="0,0,5,0"
@@ -228,12 +390,188 @@
                                 AutomationProperties.AutomationId="DeveloperLargePreviewClearSelectionButton" />
                     </UniformGrid>
 
+                    <TextBlock Text="名称（必填）" Style="{StaticResource SidebarFieldLabel}" />
+                    <TextBox x:Name="AnnotationLabelBox"
+                             Style="{StaticResource FluentTextBox}"
+                             KeyDown="AnnotationDraftBox_KeyDown"
+                             Margin="0,0,0,8"
+                             ToolTip="例如：商店删卡按钮"
+                             AutomationProperties.AutomationId="DeveloperLargePreviewAnnotationLabel" />
+                    <TextBlock Text="说明（可选）" Style="{StaticResource SidebarFieldLabel}" />
+                    <TextBox x:Name="AnnotationNoteBox"
+                             Style="{StaticResource FluentTextBox}"
+                             KeyDown="AnnotationDraftBox_KeyDown"
+                             Margin="0,0,0,6"
+                             ToolTip="例如：这一页应判断为商店 / 应点这里"
+                             AutomationProperties.AutomationId="DeveloperLargePreviewAnnotationNote" />
+                    <TextBlock x:Name="AnnotationDraftInfoText"
+                               Text="先在图上拖出区域。"
+                               FontFamily="Consolas"
+                               FontSize="11"
+                               Foreground="#9EDBFF"
+                               TextWrapping="Wrap"
+                               Margin="0,0,0,8"
+                               AutomationProperties.AutomationId="DeveloperLargePreviewAnnotationDraftInfo" />
+                    <Button Content="添加标注（回车）"
+                            Style="{StaticResource PrimaryButton}"
+                            HorizontalAlignment="Stretch"
+                            Margin="0"
+                            Click="AddAnnotationButton_Click"
+                            AutomationProperties.AutomationId="DeveloperLargePreviewAddAnnotationButton" />
+
+                    <Border Height="1" Background="#1FFFFFFF" Margin="0,14,0,14" />
+
+                    <TextBlock x:Name="AnnotationListTitleText"
+                               Text="标注列表（0）"
+                               Style="{StaticResource SidebarSectionTitle}" />
+                    <ListBox x:Name="AnnotationList"
+                             Margin="0,8,0,8"
+                             MaxHeight="280"
+                             Background="Transparent"
+                             BorderThickness="0"
+                             Padding="0"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto"
+                             ItemContainerStyle="{StaticResource AnnotationListItem}"
+                             SelectionMode="Single"
+                             SelectionChanged="AnnotationList_SelectionChanged"
+                             AutomationProperties.AutomationId="DeveloperLargePreviewAnnotationList">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="6,5,8,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="4" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border Background="{Binding ColorBrush}" CornerRadius="2" />
+                                    <StackPanel Grid.Column="1" Margin="8,0,0,0">
+                                        <DockPanel LastChildFill="True">
+                                            <TextBlock DockPanel.Dock="Right"
+                                                       Text="{Binding KindText}"
+                                                       FontSize="11"
+                                                       Foreground="#A0FFFFFF"
+                                                       Margin="8,0,0,0"
+                                                       VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding Title}"
+                                                       FontSize="12"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="White"
+                                                       TextTrimming="CharacterEllipsis" />
+                                        </DockPanel>
+                                        <TextBlock Text="{Binding RelativeText}"
+                                                   FontFamily="Consolas"
+                                                   FontSize="11"
+                                                   Foreground="#6FDBFF"
+                                                   Margin="0,2,0,0" />
+                                        <TextBlock Text="{Binding PixelText}"
+                                                   FontFamily="Consolas"
+                                                   FontSize="11"
+                                                   Foreground="#A8FFFFFF" />
+                                        <TextBlock Text="{Binding Note}"
+                                                   FontSize="11"
+                                                   Foreground="#D0FFFFFF"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,2,0,0"
+                                                   Visibility="{Binding HasNote, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                                        <TextBlock Text="{Binding OcrDisplay}"
+                                                   FontSize="11"
+                                                   Foreground="#9AF0B4"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,2,0,0"
+                                                   Visibility="{Binding HasOcrText, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+
+                    <StackPanel x:Name="SelectedAnnotationPanel" Visibility="Collapsed" Margin="0,0,0,8">
+                        <TextBlock Text="修改选中标注的名称 / 说明" Style="{StaticResource SidebarFieldLabel}" />
+                        <TextBox x:Name="SelectedAnnotationLabelBox"
+                                 Text="{Binding SelectedItem.Label, ElementName=AnnotationList, UpdateSourceTrigger=PropertyChanged}"
+                                 Style="{StaticResource FluentTextBox}"
+                                 Margin="0,0,0,6"
+                                 AutomationProperties.AutomationId="DeveloperLargePreviewSelectedAnnotationLabel" />
+                        <TextBox x:Name="SelectedAnnotationNoteBox"
+                                 Text="{Binding SelectedItem.Note, ElementName=AnnotationList, UpdateSourceTrigger=PropertyChanged}"
+                                 Style="{StaticResource FluentTextBox}"
+                                 AutomationProperties.AutomationId="DeveloperLargePreviewSelectedAnnotationNote" />
+                    </StackPanel>
+
+                    <UniformGrid Columns="2" Margin="0,0,0,6">
+                        <Button x:Name="DeleteAnnotationButton"
+                                Content="删除选中（Delete）"
+                                Style="{StaticResource BaseButton}"
+                                Margin="0,0,5,0"
+                                IsEnabled="False"
+                                Click="DeleteAnnotationButton_Click"
+                                AutomationProperties.AutomationId="DeveloperLargePreviewDeleteAnnotationButton" />
+                        <Button Content="全部清空"
+                                Style="{StaticResource BaseButton}"
+                                Margin="5,0,0,0"
+                                Click="ClearAnnotationsButton_Click"
+                                AutomationProperties.AutomationId="DeveloperLargePreviewClearAnnotationsButton" />
+                    </UniformGrid>
+                    <Button x:Name="RecognizeAnnotationsButton"
+                            Content="识别标注区域文字"
+                            Style="{StaticResource BaseButton}"
+                            HorizontalAlignment="Stretch"
+                            Margin="0,0,0,6"
+                            Click="RecognizeAnnotationsButton_Click"
+                            AutomationProperties.AutomationId="DeveloperLargePreviewRecognizeAnnotationsButton" />
+                    <CheckBox x:Name="UseSnapshotOcrCheckBox"
+                              Content="用快照 metadata.json 里的 OCR 行（不重新识别）"
+                              IsChecked="True"
+                              Style="{StaticResource SidebarCheckBox}"
+                              Visibility="Collapsed"
+                              AutomationProperties.AutomationId="DeveloperLargePreviewUseSnapshotOcr" />
+
+                    <TextBlock Text="整体说明" Style="{StaticResource SidebarFieldLabel}" Margin="0,6,0,4" />
+                    <TextBox x:Name="AnnotationDocumentNoteBox"
+                             Style="{StaticResource FluentTextBox}"
+                             Height="Auto"
+                             MinHeight="60"
+                             MaxHeight="140"
+                             Padding="11,6"
+                             AcceptsReturn="True"
+                             TextWrapping="Wrap"
+                             VerticalContentAlignment="Top"
+                             VerticalScrollBarVisibility="Auto"
+                             TextChanged="AnnotationDocumentNoteBox_TextChanged"
+                             Margin="0,0,0,10"
+                             AutomationProperties.AutomationId="DeveloperLargePreviewAnnotationDocumentNote" />
+
+                    <UniformGrid Columns="2" Margin="0,0,0,6">
+                        <Button Content="保存标注（Ctrl+S）"
+                                Style="{StaticResource PrimaryButton}"
+                                Margin="0,0,5,0"
+                                Click="SaveAnnotationsButton_Click"
+                                AutomationProperties.AutomationId="DeveloperLargePreviewSaveAnnotationsButton" />
+                        <Button Content="复制给 AI"
+                                Style="{StaticResource BaseButton}"
+                                Margin="5,0,0,0"
+                                Click="CopyAnnotationsForAiButton_Click"
+                                AutomationProperties.AutomationId="DeveloperLargePreviewCopyForAiButton" />
+                    </UniformGrid>
+                    <Button x:Name="OpenAnnotationFolderButton"
+                            Content="打开保存位置"
+                            Style="{StaticResource BaseButton}"
+                            HorizontalAlignment="Stretch"
+                            Margin="0"
+                            IsEnabled="False"
+                            Click="OpenAnnotationFolderButton_Click"
+                            AutomationProperties.AutomationId="DeveloperLargePreviewOpenAnnotationFolderButton" />
+                    <TextBlock x:Name="AnnotationStatusText"
+                               AutomationProperties.AutomationId="DeveloperLargePreviewAnnotationStatus"
+                               Text="尚未保存"
+                               Style="{StaticResource CaptionText}"
+                               Foreground="#90FFFFFF"
+                               TextWrapping="Wrap"
+                               Margin="0,8,0,16" />
+
                     <Border Height="1" Background="#1FFFFFFF" Margin="0,0,0,14" />
 
-                    <TextBlock Text="OCR"
-                               FontSize="14"
-                               FontWeight="SemiBold"
-                               Foreground="White" />
+                    <TextBlock Text="OCR" Style="{StaticResource SidebarSectionTitle}" />
                     <TextBlock x:Name="ModelStatusText"
                                AutomationProperties.AutomationId="DeveloperLargePreviewModelStatus"
                                Text="正在检查 PP-OCRv5 模型..."
@@ -267,10 +605,7 @@
 
                     <Border Height="1" Background="#1FFFFFFF" Margin="0,0,0,14" />
 
-                    <TextBlock Text="图片查找"
-                               FontSize="14"
-                               FontWeight="SemiBold"
-                               Foreground="White" />
+                    <TextBlock Text="图片查找" Style="{StaticResource SidebarSectionTitle}" />
                     <TextBlock Text="当前使用 OpenCV 多尺度模板匹配；把选区当作模板，在完整截图中查找多个候选位置。"
                                Style="{StaticResource CaptionText}"
                                Foreground="#90FFFFFF"
@@ -360,7 +695,7 @@
                             Style="{StaticResource BaseButton}"
                             HorizontalAlignment="Stretch"
                             Click="FindSelectionButton_Click"
-                            AutomationProperties.AutomationId="DeveloperLargePreviewFindButton" />                    
+                            AutomationProperties.AutomationId="DeveloperLargePreviewFindButton" />
                     <TextBlock x:Name="MatchStatusText"
                                AutomationProperties.AutomationId="DeveloperLargePreviewMatchStatus"
                                Text="等待查找"
@@ -390,25 +725,29 @@
                            Text="像素"
                            Foreground="#88FFFFFF"
                            VerticalAlignment="Center" />
-                <TextBlock Grid.Column="1"
-                           Text="{Binding DeveloperPointerTargetText}"
+                <TextBlock x:Name="PointerPixelText"
+                           Grid.Column="1"
+                           Text="--"
                            FontFamily="Consolas"
                            FontWeight="SemiBold"
                            Foreground="#6FDBFF"
                            Margin="8,0,24,0"
-                           VerticalAlignment="Center" />
+                           VerticalAlignment="Center"
+                           AutomationProperties.AutomationId="DeveloperLargePreviewPointerPixel" />
 
                 <TextBlock Grid.Column="2"
                            Text="相对"
                            Foreground="#88FFFFFF"
                            VerticalAlignment="Center" />
-                <TextBlock Grid.Column="3"
-                           Text="{Binding DeveloperPointerRelativeText}"
+                <TextBlock x:Name="PointerRelativeText"
+                           Grid.Column="3"
+                           Text="--"
                            FontFamily="Consolas"
                            FontWeight="SemiBold"
                            Foreground="#6FDBFF"
                            Margin="8,0,0,0"
-                           VerticalAlignment="Center" />
+                           VerticalAlignment="Center"
+                           AutomationProperties.AutomationId="DeveloperLargePreviewPointerRelative" />
 
                 <Border Grid.Column="4"
                         Background="#180067C0"

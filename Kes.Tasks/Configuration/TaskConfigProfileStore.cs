@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using Automation.Core.Configuration;
 using Automation.Core.Vision;
 using System.Text;
 using System.Text.Json;
@@ -362,9 +363,16 @@ public sealed class TaskConfigProfileStore
         {
             string[] values => values.ToArray(),
             IReadOnlyList<string> values => values.ToArray(),
+            // 「名称 + 次数」列表（CountedListItem 是不可变 record，复制数组即可）。
+            IEnumerable<CountedListItem> items => items.ToArray(),
             _ => value
         };
 
+    /// <summary>
+    /// 方案文件里的值转回内存值。数组元素里有 <c>{"name","count"}</c> 对象时读成
+    /// <see cref="CountedListItem"/> 数组（「移除卡牌列表」的新格式）；全是字符串时仍是字符串数组
+    /// （旧方案的「移除卡牌列表」也是这样，读取方 <see cref="TaskConfigReader.GetCountedList"/> 按每项 1 次兼容）。
+    /// </summary>
     private static object ConvertJsonValue(JsonElement element)
         => element.ValueKind switch
         {
@@ -373,6 +381,8 @@ public sealed class TaskConfigProfileStore
             JsonValueKind.Number when element.TryGetInt32(out var integer) => integer,
             JsonValueKind.Number => element.GetDouble(),
             JsonValueKind.String => element.GetString() ?? string.Empty,
+            JsonValueKind.Array when element.EnumerateArray().Any(item => item.ValueKind == JsonValueKind.Object)
+                && CountedListValue.TryRead(element, out var counted) => counted.ToArray(),
             JsonValueKind.Array => element.EnumerateArray()
                 .Select(item => item.GetString() ?? string.Empty)
                 .ToArray(),

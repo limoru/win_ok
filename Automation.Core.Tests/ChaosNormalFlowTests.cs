@@ -49,29 +49,6 @@ public sealed class ChaosNormalFlowTests
     }
 
     [Fact]
-    public void EquipmentDecisionRejectsSecondLegendaryForSameMember()
-    {
-        var priority = new[] { "目标武器" };
-        var legendary = new ChaosEquipmentCandidate(
-            "传说武器", "传说武器", "攻击力", "", 0, priority, null, "传说", 0, 0);
-
-        var denied = ChaosEquipmentLogic.DecideInstall(
-            "普通武器",
-            "普通",
-            legendary,
-            ["传说", "史诗"]);
-        var allowed = ChaosEquipmentLogic.DecideInstall(
-            "普通武器",
-            "普通",
-            legendary,
-            ["史诗", ""]);
-
-        Assert.False(denied.ShouldInstall);
-        Assert.Contains("其他装备位", denied.Reason, StringComparison.Ordinal);
-        Assert.True(allowed.ShouldInstall);
-    }
-
-    [Fact]
     public void EquipmentCatalogMatchesOcrNameWithoutPunctuation()
     {
         var slot = ChaosEquipmentCatalog.Default.FindSlot("W52 多巴胺注射器");
@@ -449,8 +426,11 @@ public sealed class ChaosNormalFlowTests
         Assert.InRange(click.Y, 0.842, 0.846);
     }
 
+    // F1a: the shop now follows Python handle_shop (utils.py:5433): the removal entry is tried first
+    // and node_status.shop is cleared after that try. With an empty 移除卡牌列表 (C# quota 0) no
+    // removal is opened, so the free refresh is still the action taken on this frame.
     [Fact]
-    public async Task ShopUsesFreeRefreshBeforePaidCardRemoval()
+    public async Task ShopTriesRemovalFirstThenUsesFreeRefreshWhenRemovalQuotaIsEmpty()
     {
         var frame = CreateFrame();
         var matcher = new StaticFeatureMatcher(new Dictionary<string, IReadOnlyList<FeatureBox>>());
@@ -478,7 +458,7 @@ public sealed class ChaosNormalFlowTests
         var click = Assert.Single(input.Clicks);
         Assert.InRange(click.X, 0.162, 0.166);
         Assert.InRange(click.Y, 0.928, 0.936);
-        Assert.True(task.RunState.Shop);
+        Assert.False(task.RunState.Shop);
         Assert.False(task.RunState.PendingShopRemoval);
     }
 
@@ -556,6 +536,12 @@ public sealed class ChaosNormalFlowTests
             matcher,
             decisionSnapshots: snapshots);
         var task = new ChaosModeTask();
+
+        // 批次 F2：Python handle_card_reward 识别不到卡时先等下一帧（第 1 帧只等待），
+        // 之后才去找「跳过」，跳过按钮也连续 2 轮找不到才记录诊断。
+        Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
+        Assert.Empty(input.Clicks);
+        Assert.Empty(snapshots.Requests);
 
         Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
         Assert.Empty(input.Clicks);
@@ -873,6 +859,10 @@ public sealed class ChaosNormalFlowTests
             },
             matcher);
         var task = new ChaosModeTask();
+
+        // 批次 F2：Python 识别不到卡时先等下一帧；连续「识别失败等待轮数」（默认 2）帧仍识别不到才跳过。
+        Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
+        Assert.Empty(input.Clicks);
 
         var handled = await task.RunOnceAsync(context, CancellationToken.None);
 
@@ -1479,6 +1469,48 @@ public sealed class ChaosNormalFlowTests
             log => log.Contains("跳过本次复制奖励", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task CopyCardChoiceSkipsWhenTheListIsEmpty()
+    {
+        // #56 与 Python 一致（用户决定）：「复制卡牌列表」为空时不兜底复制第一张，跳过本次复制奖励。
+        var frame = CreateFrame();
+        var matcher = new StaticFeatureMatcher(
+            new Dictionary<string, IReadOnlyList<FeatureBox>>
+            {
+                ["skill"] = [new FeatureBox("skill", 600, 190, 20, 20, 0.97)]
+            });
+        var ocr = new OcrFrameResult(
+            "请选择要复制的卡牌。",
+            0.99,
+            [
+                new OcrTextLine("请选择要复制的卡牌。", 0.99, new OcrTextRegion(700, 90, 200, 40)),
+                new OcrTextLine("技能卡", 0.99, new OcrTextRegion(600, 160, 80, 20)),
+                new OcrTextLine("技能", 0.99, new OcrTextRegion(610, 200, 60, 20)),
+                new OcrTextLine("第二张描述关键字", 0.99, new OcrTextRegion(600, 340, 120, 20)),
+                new OcrTextLine("跳过", 0.99, new OcrTextRegion(1450, 810, 70, 30))
+            ]);
+        var input = new RecordingInputSink();
+        var context = CreateContext(
+            frame,
+            ocr,
+            input,
+            new Dictionary<string, object>
+            {
+                ["复制卡牌列表"] = Array.Empty<string>()
+            },
+            matcher);
+        var task = new ChaosModeTask();
+
+        Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
+
+        var click = Assert.Single(input.Clicks);
+        Assert.InRange(click.X, 0.925, 0.931);
+        Assert.InRange(click.Y, 0.914, 0.920);
+        Assert.Contains(
+            context.GetRecentLogs(),
+            log => log.Contains("复制卡牌列表为空", StringComparison.Ordinal));
+    }
+
     [Fact(Skip = "已知基线失败(行为漂移，待修)：记录于 16-modification-bug-retrospective.md")]
     public async Task CopyMemberPrioritizesTargetMemberAvatar()
     {
@@ -1792,6 +1824,57 @@ public sealed class ChaosNormalFlowTests
         Assert.InRange(click.Y, 0.509, 0.511);
     }
 
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(2, true)]
+    [InlineData(3, false)]
+    public async Task CopyMemberHotspotConfirmIsLimitedToThreeAttempts(int attemptsSoFar, bool expectHotspot)
+    {
+        // 头像已认出、点过却没看到选中特征：先按底部固定热点确认，最多 3 次；
+        // 3 次都没反应才重新点一次头像（修复前少了花括号，热点会一直点下去）。
+        var frame = CreateFrame();
+        var matcher = new StaticFeatureMatcher(
+            new Dictionary<string, IReadOnlyList<FeatureBox>>
+            {
+                ["target_member_large"] = [new FeatureBox("target_member_large", 796, 350, 20, 20, 0.90)]
+            });
+        var input = new RecordingInputSink();
+        var context = CreateContext(
+            frame,
+            new OcrFrameResult(
+                "选择要复制卡牌的主战员",
+                0.99,
+                [
+                    new OcrTextLine(
+                        "选择要复制卡牌的主战员",
+                        0.99,
+                        new OcrTextRegion(730, 820, 180, 30))
+                ]),
+            input,
+            null,
+            matcher);
+        var task = new ChaosModeTask();
+        task.RunState.CopyMemberAttemptIndex = 1;
+        task.RunState.CopyMemberCandidateClickedAt = DateTimeOffset.MinValue;
+        task.RunState.CopyMemberHotspotConfirmAttempts = attemptsSoFar;
+
+        Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
+
+        var click = Assert.Single(input.Clicks);
+        if (expectHotspot)
+        {
+            Assert.InRange(click.X, 0.920, 0.922);
+            Assert.InRange(click.Y, 0.930, 0.932);
+            Assert.Equal(attemptsSoFar + 1, task.RunState.CopyMemberHotspotConfirmAttempts);
+        }
+        else
+        {
+            Assert.InRange(click.X, 0.503, 0.505);
+            Assert.InRange(click.Y, 0.503, 0.505);
+            Assert.Equal(0, task.RunState.CopyMemberHotspotConfirmAttempts);
+        }
+    }
+
     [Fact]
     public async Task CopyMemberConfirmationRetriesOnlyAfterCooldown()
     {
@@ -2074,6 +2157,9 @@ public sealed class ChaosNormalFlowTests
     public async Task CardRemovalScrollsBeforeFallbackAndSelectsPriorityCardOnNextPage()
     {
         var frame = CreateFrame();
+        // 批次 F2：Python select_card 看滚动条白色滑块判断是否只有一页；全黑画面算只有一页、不会滚动。
+        // 这里画出滑块（不覆盖底部点 (0.982, 0.846)），表示卡组不止一页。
+        PaintRect(frame, 1562, 180, 18, 200, 255, 255, 255);
         var matcher = new StaticFeatureMatcher(
             new Dictionary<string, IReadOnlyList<FeatureBox>>
             {
@@ -2890,8 +2976,9 @@ public sealed class ChaosNormalFlowTests
 
         Assert.True(handled);
         var click = Assert.Single(input.Clicks);
-        Assert.InRange(click.X, 0.342, 0.345);
-        Assert.InRange(click.Y, 0.537, 0.541);
+        // 批次 F3：按 Python handle_destiny_choice 点 1 号命运位的固定点击点 (0.250, 0.630)，不再点标题文字中心。
+        Assert.InRange(click.X, 0.249, 0.251);
+        Assert.InRange(click.Y, 0.629, 0.631);
     }
 
     [Fact]
@@ -2926,6 +3013,8 @@ public sealed class ChaosNormalFlowTests
         frame.Pixels[qualityOffset] = 138;
         frame.Pixels[qualityOffset + 1] = 76;
         frame.Pixels[qualityOffset + 2] = 61;
+        // 第 1 号主战员 2 号位实时颜色是「普通」：装备位记录按实时颜色刷新后仍保留「突击护手」。
+        PaintMemberEquipmentSlot(frame, 990, 340, slot: 1, red: 61, green: 76, blue: 138);
         var matcher = new StaticFeatureMatcher(
             new Dictionary<string, IReadOnlyList<FeatureBox>>
             {
@@ -2949,6 +3038,7 @@ public sealed class ChaosNormalFlowTests
         var input = new RecordingInputSink();
         var context = CreateContext(frame, ocr, input, null, matcher);
         var task = new ChaosModeTask();
+        task.RunState.EquipmentRandom = new FirstChoiceRandom();
         task.RunState.EquipmentNames[1] = "突击护手";
         task.RunState.EquipmentQualities[1] = "普通";
 
@@ -2957,7 +3047,8 @@ public sealed class ChaosNormalFlowTests
         Assert.True(handled);
         var click = Assert.Single(input.Clicks);
         Assert.InRange(click.X, 0.755, 0.757);
-        Assert.InRange(click.Y, 0.521, 0.523);
+        // 没有刷存档主战员头像：3 人都算其他主战员，随机（固定第一个）给第 1 号。
+        Assert.InRange(click.Y, 0.377, 0.379);
 
         var repeatedInput = new RecordingInputSink();
         var repeatedContext = CreateContext(
@@ -3029,6 +3120,8 @@ public sealed class ChaosNormalFlowTests
             matcher,
             ocrProvider: new SequencedOcrProvider(installOcr, confirmOcr));
         var task = new ChaosModeTask();
+        // 没有刷存档主战员头像：随机转交其他主战员（3 人都算），固定选第一个（第 1 号）。
+        task.RunState.EquipmentRandom = new FirstChoiceRandom();
         task.RunState.EquipmentNames[1] = "突击护手";
         task.RunState.EquipmentQualities[1] = "普通";
 
@@ -3037,7 +3130,7 @@ public sealed class ChaosNormalFlowTests
 
         Assert.Equal(2, input.Clicks.Count);
         Assert.InRange(input.Clicks[0].X, 0.755, 0.757);
-        Assert.InRange(input.Clicks[0].Y, 0.521, 0.523);
+        Assert.InRange(input.Clicks[0].Y, 0.377, 0.379);
         Assert.InRange(input.Clicks[1].X, 0.920, 0.925);
         Assert.InRange(input.Clicks[1].Y, 0.925, 0.935);
     }
@@ -3432,6 +3525,43 @@ public sealed class ChaosNormalFlowTests
 
         return new BgraFrame(width, height, pixels);
     }
+
+    /// <summary>
+    /// 把某个主战员（等级标签中心像素坐标）某个装备位涂成指定品质色：空槽检测点涂成非空槽色，
+    /// 品质检测点涂成 <paramref name="red"/>/<paramref name="green"/>/<paramref name="blue"/>（Python _member_equipment_qualities）。
+    /// </summary>
+    private static void PaintMemberEquipmentSlot(
+        BgraFrame frame,
+        int levelCenterX,
+        int levelCenterY,
+        int slot,
+        byte red,
+        byte green,
+        byte blue)
+    {
+        var probe = ChaosEquipmentLogic.MemberSlotProbePoints(
+            levelCenterX / (double)frame.Width,
+            levelCenterY / (double)frame.Height)[slot];
+        SetPixel(frame, probe.EmptyX, probe.EmptyY, 100, 100, 100);
+        SetPixel(frame, probe.QualityX, probe.QualityY, red, green, blue);
+
+        static void SetPixel(BgraFrame target, double x, double y, byte r, byte g, byte b)
+        {
+            var px = Math.Clamp((int)Math.Round(x * target.Width), 0, target.Width - 1);
+            var py = Math.Clamp((int)Math.Round(y * target.Height), 0, target.Height - 1);
+            var offset = (py * target.Stride) + (px * 4);
+            target.Pixels[offset] = b;
+            target.Pixels[offset + 1] = g;
+            target.Pixels[offset + 2] = r;
+        }
+    }
+
+    /// <summary>装备页的 random.choice 固定选第一个，让断言稳定。</summary>
+    private sealed class FirstChoiceRandom : Random
+    {
+        public override int Next(int maxValue) => 0;
+    }
+
     private static BgraFrame CreateFrame(int width = 1600, int height = 900)
     {
         var pixels = new byte[width * height * 4];

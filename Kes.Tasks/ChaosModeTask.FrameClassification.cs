@@ -139,10 +139,11 @@ public sealed partial class ChaosModeTask
 
         private IReadOnlyList<EventOption> CreateEventOptions()
         {
+            // Python recognize_event_options (utils.py:687-697)：event1–event10，阈值见 EventOptionFeatureThresholds。
             var candidates = new List<EventFeature>();
-            foreach (var featureName in EventFeatureNames)
+            foreach (var (featureName, threshold) in EventOptionFeatureThresholds)
             {
-                foreach (var box in FindFeatures(featureName, EventOptionsRegion, 0.80))
+                foreach (var box in FindFeatures(featureName, EventOptionsRegion, threshold))
                 {
                     candidates.Add(new EventFeature(
                         featureName,
@@ -180,6 +181,7 @@ public sealed partial class ChaosModeTask
                     Math.Clamp(candidate.CenterX + 0.122, 0, 1),
                     Math.Clamp(candidate.CenterY - 0.021, 0, 1));
                 var description = RegionText(_page, descriptionRegion).Trim();
+                // Python 只跳过空描述；C# 另跳过不含汉字的描述（有意差异：挡住底部 HUD 的拉丁字误识别）。
                 if (description.Length == 0 || !ContainsCjk(description))
                 {
                     continue;

@@ -4,13 +4,8 @@ using Xunit;
 namespace Automation.Core.Tests;
 
 /// <summary>
-/// Selecting a season must never hide the equipment slots.
-///
-/// Recorded constraint: 刻印与装备互斥 — once the galaxy-song season actually supports
-/// engraving it must replace the equipment group instead of sitting next to it. The
-/// current expectation (both groups) pins today's state on purpose: implementing the
-/// swap must update <see cref="GalaxySongSeasonKeepsEquipmentUntilTheEngravingSwapExists"/>
-/// explicitly rather than silently changing behaviour.
+/// Selecting a season must never hide the equipment slots. 刷装备刻印 reads its target
+/// names from 装备1/2/3号位优先级, so the engraving group sits next to the equipment group.
 /// </summary>
 public sealed class SeasonContextGroupTests
 {
@@ -52,7 +47,7 @@ public sealed class SeasonContextGroupTests
     }
 
     [Fact]
-    public void GalaxySongSeasonKeepsEquipmentUntilTheEngravingSwapExists()
+    public void GalaxySongSeasonShowsEngravingNextToEquipment()
     {
         var groups = ChaosModeConfigSchema.SeasonContextGroupNames(
             ChaosModeConfigSchema.SongInGalaxySeason);

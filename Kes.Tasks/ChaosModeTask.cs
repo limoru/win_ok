@@ -48,12 +48,6 @@ public sealed partial class ChaosModeTask : ITaskModule
         new(0.921, 0.931);
     private const string CenterConfirmationProbeId = "center-confirmation";
 
-    /// <summary>1/2/3 号位在安装页右侧的槽位图标横坐标（相对整帧）。</summary>
-    private static readonly double[] EquipmentSlotIconX = [0.737, 0.781, 0.831];
-
-    /// <summary>主战员行里槽位图标的纵坐标（相对整帧，取刷存档目标那一行）。</summary>
-    private const double MemberSlotIconY = 0.333;
-
     /// <summary>
     /// 选中类页面的收尾：确认按钮已变橙说明选择完成，直接点确认。这些页面不再依赖 confirm
     /// 兜底（它已排到最后），必须自己闭环"选中 → 确认"。
@@ -408,6 +402,12 @@ public sealed partial class ChaosModeTask : ITaskModule
                 frameLease.CapturedAt);
             page.Observation = frameObservation;
             ObserveEquipmentInstallLifecycle(page);
+            // Python #1/#2/#5/#6/#7：每帧在路由之前执行（见 ChaosModeTask.Progress.cs）。
+            if (RunFramePrelude(page))
+            {
+                return true;
+            }
+
             IReadOnlyList<FrameRoute<ChaosModePage>> observedRoutes =
                 _targetMemberArchiveFlow.IsActive
                     ? []
@@ -1213,6 +1213,33 @@ public sealed partial class ChaosModeTask : ITaskModule
             return false;
         }
 
+        // Python _finish_only_first_layer (utils.py:6215)：混沌装备不符重开已安排退出（r.chaos-equipment），
+        // 第一层结算页面直接点 (0.959, 0.051) 退出。
+        if (page.State.ChaosEquipmentEscape.Length > 0)
+        {
+            page.Context.LogInfo("混沌装备不符重开: 已通关第一层，退出结算页面重开", "activity");
+            await ClickPointAsync(
+                    page,
+                    new RelativePoint(0.959, 0.051),
+                    "混沌装备不符重开：退出结算页面",
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return true;
+        }
+
+        // Python utils.py:6221（r.first-layer-engraving）：第一层Boss后刻印数量不达标时同样点 (0.959, 0.051) 退出。
+        if (FirstLayerEngravingCheckFailed(page))
+        {
+            page.Context.LogInfo("第一层Boss后刻印数量不达标: 已通关第一层，退出结算页面重开", "activity");
+            await ClickPointAsync(
+                    page,
+                    new RelativePoint(0.959, 0.051),
+                    "第一层Boss后刻印数量不达标：退出结算页面",
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return true;
+        }
+
         if (page.Context.GetTaskConfig("首层刷特定闪光", false)
             && !page.State.GetSpecificFlash)
         {
@@ -1291,6 +1318,13 @@ public sealed partial class ChaosModeTask : ITaskModule
 
         await ClickTextAsync(page, line, "检测到进入按钮", cancellationToken)
             .ConfigureAwait(false);
+        // Python handle_enter (utils.py:4049)：点了「进入」就是开新一局，reset_mission_status。
+        // 点击被新鲜度检查拦下时没有真的进入，不重置。
+        if (!page.State.LastClickBlocked)
+        {
+            page.State.ResetMission();
+        }
+
         return true;
     }
 
@@ -2013,9 +2047,8 @@ public sealed partial class ChaosModeTask : ITaskModule
             $"探险完成，成功次数/总次数={state.SuccessRounds}/{state.TotalRounds}",
             "activity");
 
-        // TODO: Python 此处调用 engraving_log.end_run(...) 记录本局结果，
-        // 刻印日志子系统尚未迁移，暂缺。
-
+        // 刻印日志：现行 Python handle_expedition_result (utils.py:6138-6178) 不调用 engraving_log，
+        // ok_tasks 和工程里也没有 engraving_log 模块（批次 B2b 核对），这里没有要迁移的调用。
         state.ResetMission();
         page.ActionArbiter.MarkPageActionSent("expedition-result", page.Observation);
         return false;
@@ -2269,6 +2302,14 @@ public sealed partial class ChaosModeTask : ITaskModule
             return null;
         }
 
+        // 稳定模式：一次决策只用一张整屏截图。连拍会在决策中途另拍新画面，
+        // 这里直接放弃，让下一轮用新的稳定帧重新做单帧判断。
+        if (IsStableMode(page.Context))
+        {
+            page.Context.LogDebug($"[stable] 稳定模式不连拍「{featureName}」，等下一轮新画面再判断。");
+            return null;
+        }
+
         var searchRegion = new FeatureSearchRegion(
             region.Left,
             region.Top,
@@ -2502,6 +2543,7 @@ public sealed partial class ChaosModeTask : ITaskModule
                 "activity");
             page.State.LastClickBlocked = false;
             await page.Context.ClickRelativeAsync(clamped, cancellationToken).ConfigureAwait(false);
+            WriteClickSample(page, clamped, message);
             // 动作已发出：下一帧必须用新画面重新识别，不能再复用动作前的识别结果。
             page.State.ForceRecognitionRefresh = true;
             page.State.LastActionFrameSequence = page.FrameSequence;
@@ -2581,6 +2623,7 @@ public sealed partial class ChaosModeTask : ITaskModule
                 "activity");
             page.State.LastClickBlocked = false;
             await page.Context.ClickRelativeAsync(clamped, cancellationToken).ConfigureAwait(false);
+            WriteClickSample(page, clamped, message);
             // The click line is written before the input call, so the dispatch cost was
             // invisible; log it to attribute slow handlers (e.g. the event double tap).
             page.Context.LogInfo(
@@ -2840,12 +2883,15 @@ public sealed partial class ChaosModeTask : ITaskModule
             "刷新" => ["刷新"],
             "购买" => ["购买", "購買"],
             "取消" => ["取消"],
+            // 批次 R：繁中卡牌类型写「基本」（Python zh_tw.py:41 "基础": "基本"），事件删卡按它找基础卡。
+            "基础" when traditional => ["基础", "基礎", "基本"],
             "基础" => ["基础", "基礎"],
             "故事" => ["故事"],
             "营救" => ["营救", "營救"],
             "方舟城市" => ["方舟城市"],
             "获得法典" => ["获得法典", "獲得法典", "取得法典"],
-            _ => [simplified]
+            // 新功能的词条登记在各自文件的 [ChaosGameText] 表里（见 ChaosModeTask.GameTextRegistry.cs）。
+            _ => RegisteredGameText(simplified, traditional)
         };
     }
 
@@ -2988,6 +3034,10 @@ public sealed partial class ChaosModeTask : ITaskModule
         {
             return false;
         }
+
+        // Python handle_rest (utils.py:4965、4979) + _wait_for_rest_confirm (utils.py:4864)：点了休息/冥想后
+        // 出现确认按钮才写 flash_or_rest = False（确认按钮本身留给中央确认处理器去点）。
+        MarkRestConsumedWhenConfirmVisible(page);
 
         if (page.Observation.HasCenterConfirmation)
         {
@@ -3136,8 +3186,18 @@ public sealed partial class ChaosModeTask : ITaskModule
             return true;
         }
 
+        // Python #17 handle_archive_target_member：没经过 #3 也认信息统计页面（流程空闲时才会进到这里）。
+        if (await HandleTargetMemberArchiveAsync(page, cancellationToken).ConfigureAwait(false))
+        {
+            return true;
+        }
+
         ResolveVaultInteriorResponse(page);
 
+        // Python handle_route_selection (utils.py:4562-4570)：不是路线页面、但上一帧还在路线页面（enter_new_node）
+        // → enter_new_node = False，node_count + 1，precision_memory_visited / memory_process_done 清零。
+        // PrecisionMemoryVisited / MemoryProcessDone 以 NodeCount 记节点号，NodeCount + 1 后自动失效，
+        // 等价于 Python 在这里清零。
         if (!IsRouteSelectionPage(page) && page.State.EnterNewNode)
         {
             page.State.EnterNewNode = false;
@@ -3202,6 +3262,7 @@ public sealed partial class ChaosModeTask : ITaskModule
         FrameRoute<ChaosModePage> route,
         CancellationToken cancellationToken)
     {
+        page.State.CurrentRouteId = route.Id;
         if (!route.UseActionBoundary)
         {
             var handledWithoutBoundary = await route
@@ -3281,6 +3342,7 @@ public sealed partial class ChaosModeTask : ITaskModule
         {
             page.Context.LogDebug(message);
         }
+
     }
 
     private sealed class ChaosModePage(
@@ -3327,7 +3389,8 @@ public sealed partial class ChaosModeTask : ITaskModule
         public void ExpectCenterConfirmationAfterAction(string reason)
         {
             _expectsCenterConfirmation = true;
-            if (requestCenterConfirmationProbe is null)
+            // 稳定模式每帧都整屏识别，不需要（也不会使用）中心区域探测。
+            if (requestCenterConfirmationProbe is null || IsStableMode(Context))
             {
                 return;
             }
@@ -3360,8 +3423,8 @@ public sealed partial class ChaosModeTask : ITaskModule
                    && centerY <= Bottom;
         }
     }
-    // Python handle_route_selection (utils.py:4060)：识别当前可见节点，
-    // 优先使用小地图规划，规划不可用时回退到当前节点优先级。
+    // Python handle_route_selection (utils.py:4554) 的页面判断 (utils.py:4557-4560)：
+    // (0.335, 0.568)-(0.453, 0.751) 内有特征 position，或 (0.186, 0.850) 处文字含「无法接收到梦境号」。
     private static bool IsRouteSelectionPage(ChaosModePage page)
     {
         var positionRegion = new RelativeRegion(0.335, 0.568, 0.453, 0.751);
@@ -3371,22 +3434,52 @@ public sealed partial class ChaosModeTask : ITaskModule
                || (cannotReceive is not null && ContainsAny(page, cannotReceive, "无法接收到梦境号"));
     }
 
+    // Python handle_route_selection (utils.py:4554)：识别右侧节点，优先按小地图规划，
+    // 规划不可用或与右侧识别对不上时按路线优先级兜底；右侧一个普通节点都没有就是关底 boss。
+    // 「离开路线页面时 node_count + 1」(utils.py:4562-4570) 在 HandlePageAsync 里每帧判断。
     private static async ValueTask<bool> HandleRouteSelectionActionAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
     {
+        // Python utils.py:4573-4588：路线页上先看「待退出重开」，到时机就点右上角菜单 (0.959, 0.053) 并返回 True，
+        // 这一帧不写 enter_new_node / flash_or_rest / shop。
+        // utils.py:4574 memory_escape_pending：由路由 memory-escape-route-page（优先级 8，排在本路由 10 之前）处理。
+        // utils.py:4579 _chaos_equipment_escape_due：pending-chaos-equipment-escape 路由（515）在路线页上轮不到，在这里处理。
+        if (ChaosEquipmentLogic.ChaosEquipmentEscapeDue(page.State))
+        {
+            page.Context.LogInfo("路线选择页面：刷到的混沌系列装备不是想要的，点击右上角菜单按钮执行退出重开", "activity");
+            await RequestMenuEscapeAsync(page, "混沌装备不符重开", cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        // utils.py:4584 _first_layer_engraving_check_failed（r.first-layer-engraving，见 ChaosModeTask.Engraving.cs）。
+        if (FirstLayerEngravingCheckFailed(page))
+        {
+            page.Context.LogInfo("路线选择页面：第一层Boss后刻印数量不达标，点击右上角菜单按钮执行退出重开", "activity");
+            await RequestMenuEscapeAsync(page, "第一层Boss后刻印数量不达标", cancellationToken).ConfigureAwait(false);
+            return true;
+        }
         page.State.ResetVaultFlow();
         page.State.CompleteShopEntryTransition();
         page.State.SnowRestActivityFlashProbeFrames = 0;
         page.State.PendingEventLanding = false;
         page.State.BattleEvent.Complete();
+        // Python utils.py:4589、4593：enter_new_node = True，flash_or_rest = True。
         page.State.EnterNewNode = true;
         page.State.FlashOrRest = true;
-        page.State.Shop = page.Context.GetTaskConfig("进入商店", false);
+        page.State.RestConsumedThisNode = false;
+        page.Context.LogDebug("检测到路线选择页面，更新 node_status['flash_or_rest']=True");
+        // Python utils.py:4598：⚙「进入商店」开启才写 shop = True；关闭时不改（由 #25 商店置回 False）。
+        if (page.Context.GetTaskConfig("进入商店", false))
+        {
+            page.State.Shop = true;
+            page.Context.LogDebug("进入商店配置为True，更新 node_status['shop']=True");
+        }
+
         page.State.ShopRestNodeStateInitialized = false;
         ClearPendingEventOption(page.State);
 
-        page.Context.LogInfo("检测到路线选择页面，按优先级选择节点。", "activity");
+        page.Context.LogInfo("检测到路线选择页面，按优先级依次点击节点", "activity");
 
         await CaptureDecisionSnapshotAsync(
                 page,
@@ -3395,13 +3488,28 @@ public sealed partial class ChaosModeTask : ITaskModule
             .ConfigureAwait(false);
 
         var routeRegion = new RelativeRegion(0.656, 0.053, 0.977, 0.908);
-        var nodes = page.Classification.RouteNodes;
+        // 帧分类里缓存的节点列表每帧共用；特殊标志写进副本，同一帧重复处理时不会重复追加。
+        var nodes = page.Classification.RouteNodes
+            .Select(node => new RouteNode(node.FeatureName, node.NodeType, node.Box, []))
+            .ToList();
 
+        // Python utils.py:4622：一个普通节点类型特征都没有 → 只剩关底 boss。
         if (nodes.Count == 0)
         {
             page.State.ReachFinalBoss = true;
             page.State.NodeType = "boss";
-            var pauseConfig = page.Context.GetTaskConfig("第几层boss前自动暂停", "不暂停");
+            // Python utils.py:4631 _maybe_escape_for_engraving_pro_mode(is_final_boss=True)（r.pro-mode）：⚙「刻印专业模式」和
+            // ⚙「刷装备刻印」都开启、且是第二个 boss 前时检查目标主战员装备/刻印，接管本帧（达标停止任务 /
+            // 不达标点「退出」/ 暂停等人工）就返回 true，放在下面的自动暂停和点 boss 之前。
+            if (await MaybeEscapeForEngravingProModeAsync(page, isFinalBoss: true, cancellationToken).ConfigureAwait(false))
+            {
+                return true;
+            }
+
+            page.Context.LogInfo("检测到最终boss节点，点击进入", "activity");
+            // Python utils.py:4638-4650：⚙「第几层boss前自动暂停」≠「不暂停」、能转整数、且 层数 − 1 = 已过关底 boss 数 → 暂停。
+            // 有意差异：Python 暂停后不记「已暂停过」，恢复运行时还停在本页会再次暂停；C# 用 PauseRequestedBossLayer 只暂停一次。
+            var pauseConfig = page.Context.GetTaskConfig("第几层boss前自动暂停", "不暂停").Trim();
             if (!string.Equals(pauseConfig, "不暂停", StringComparison.Ordinal)
                 && int.TryParse(pauseConfig, out var pauseLayer)
                 && pauseLayer - 1 == page.State.PassFinalBossCount
@@ -3426,14 +3534,9 @@ public sealed partial class ChaosModeTask : ITaskModule
             return true;
         }
 
-        var specialPriorities = new Dictionary<string, int>(StringComparer.Ordinal)
-        {
-            ["shop"] = -1,
-            ["kalei"] = -1,
-            ["seal"] = -1,
-            ["hard"] = 1
-        };
-        foreach (var (specialName, _) in specialPriorities)
+        // Python utils.py:4669-4685：右侧特殊标志（shop、kalei、seal、hard）各自分给图标中心距离最近的节点，
+        // 不设距离上限，一个节点可以有多个标志。
+        foreach (var specialName in RouteSpecialFeatureNames)
         {
             foreach (var specialBox in FindFeatures(page, specialName, routeRegion))
             {
@@ -3444,15 +3547,22 @@ public sealed partial class ChaosModeTask : ITaskModule
                                       + Math.Pow(RelativeCenter(node.Box, page).Y - specialY, 2))
                     .First();
                 nearest.SpecialFeatures.Add(specialName);
+                page.Context.LogInfo($"特殊特征「{specialName}」分配给「{nearest.NodeType}」节点");
             }
         }
 
+        // Python utils.py:4688-4693：层号 = pass_final_boss_count（0 = 第一层，≥ 1 = 第二层）。
         var priority = new ChaosModeConfig(page.Context.Config)
             .GetRoutePriority(page.State.PassFinalBossCount);
         page.Context.LogInfo(
-            $"第{page.State.PassFinalBossCount + 1}层路线优先级: {string.Join(" > ", priority)}");
+            $"第{page.State.PassFinalBossCount + 1}层路线优先级配置: [{string.Join(", ", priority)}]");
+        page.Context.LogInfo(
+            "识别到的路线节点: ["
+            + string.Join(", ", nodes.Select(node => $"({node.NodeType}, [{string.Join(", ", node.SpecialFeatures)}])"))
+            + "]");
 
-        RouteNode chosen;
+        // Python utils.py:4724-4765：先按小地图规划，再用右侧同一位置的节点核对类型和特殊标志；
+        // 规划失败、行号超出或核对不一致时按 sort_key 兜底。
         ChaosMapRoutePlan? routePlan = null;
         if (page.Context.FeatureMatcher is not null)
         {
@@ -3460,63 +3570,22 @@ public sealed partial class ChaosModeTask : ITaskModule
                 page.Frame,
                 page.Context.FeatureMatcher,
                 message => page.Context.LogInfo(message),
-                new FeatureSearchRegion(0.019, 0.633, 0.380, 0.972));
+                MinimapRegion,
+                detailLog: message => page.Context.LogDebug(message));
             routePlan = ChaosMapRoutePlanner.FindBestRouteByPriority(mapInfo, priority);
         }
 
-        if (routePlan is not null)
-        {
-            page.Context.LogInfo(
-                $"小地图规划路线=[{string.Join(", ", routePlan.Route)}]，"
-                + $"下一节点={routePlan.NextNodeId?.ToString() ?? "无"}，"
-                + $"行={routePlan.NextRow?.ToString() ?? "无"}，"
-                + $"预计={routePlan.NextNodeType ?? "无"}"
-                + $"+[{string.Join(", ", routePlan.NextSpecialFeatures)}]。");
-        }
-        chosen = SelectVisibleRouteNode(nodes, priority, page);
-        if (routePlan?.NextRow is int nextRow)
-        {
-            var visibleNodes = nodes
-                .OrderBy(node => RelativeCenter(node.Box, page).Y)
-                .ToArray();
-            var plannedIndex = nextRow - 1;
-            if (plannedIndex >= 0 && plannedIndex < visibleNodes.Length)
-            {
-                var plannedNode = visibleNodes[plannedIndex];
-                var expectedSpecials = routePlan.NextSpecialFeatures
-                    .Select(name => name.Replace("_in_map", string.Empty, StringComparison.Ordinal))
-                    .ToHashSet(StringComparer.Ordinal);
-                var actualSpecials = plannedNode.SpecialFeatures.ToHashSet(StringComparer.Ordinal);
-                if (plannedNode.NodeType == routePlan.NextNodeType
-                    && expectedSpecials.SetEquals(actualSpecials))
-                {
-                    chosen = plannedNode;
-                    page.Context.LogInfo("小地图规划与当前节点识别一致，按规划结果进入。", "activity");
-                }
-                else
-                {
-                    page.Context.LogInfo("小地图规划与当前节点识别不一致，改用当前节点优先级兜底。");
-                }
-            }
-            else
-            {
-                page.Context.LogInfo("小地图规划节点超出当前可见节点范围，改用优先级兜底。");
-            }
-        }
-        else
-        {
-            page.Context.LogInfo("小地图路线规划失败，改用当前节点优先级兜底。");
-        }
+        var chosen = ChoosePlannedRouteNode(nodes, routePlan, page)
+                     ?? SelectVisibleRouteNode(nodes, priority, page);
 
         var center = RelativeCenter(chosen.Box, page);
         var clickX = center.X - 0.095;
         var clickY = center.Y - 0.0065;
         page.State.NodeType = chosen.NodeType;
-        page.State.NodeHasShop = chosen.SpecialFeatures
-            .Any(feature => feature.Contains("shop", StringComparison.OrdinalIgnoreCase));
+        page.Context.LogInfo($"更新 node_type 为「{chosen.NodeType}」");
         page.State.PendingEventLanding = string.Equals(chosen.NodeType, "事件", StringComparison.Ordinal);
         page.Context.LogInfo(
-            $"点击「{chosen.NodeType}」节点，特殊标志=[{string.Join(", ", chosen.SpecialFeatures)}]。",
+            $"点击{chosen.NodeType}节点（特殊特征: [{string.Join(", ", chosen.SpecialFeatures)}]，位置: {clickX:0.000}, {clickY:0.000}）",
             "activity");
         await ClickPointAsync(
                 page,
@@ -3570,7 +3639,7 @@ public sealed partial class ChaosModeTask : ITaskModule
 
     private static (double X, double Y) RelativeCenter(FeatureBox box, ChaosModePage page)
         => (box.CenterX(page.Frame.Width), box.CenterY(page.Frame.Height));
-    // Python handle_save_target_member (utils_chaos.py:339)：从主界面进入信息统计页面。
+    // Python handle_save_target_member (utils_chaos.py:706)：从主界面进入信息统计页面。
     private async ValueTask<bool> HandleSaveTargetMemberAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
@@ -3583,7 +3652,8 @@ public sealed partial class ChaosModeTask : ITaskModule
             return false;
         }
 
-        if (GetCurrentHpPercent(page) is null)
+        // Python utils_chaos.py:708：生命值读成 0%（如 0/100）也当作不是主界面。
+        if (GetCurrentHpPercent(page) is not > 0)
         {
             return false;
         }
@@ -3642,34 +3712,66 @@ public sealed partial class ChaosModeTask : ITaskModule
         return hasMainMember && (hasCompanion || hasDestiny || hasSetBonus);
     }
 
-    // Python handle_archive_target_member (utils_chaos.py:234)：保存目标主战员运行时头像特征。
+    /// <summary>
+    /// Python utils_chaos.py:608-613：信息统计页面左侧的 memberinfo / memberinfo2，两个都找到时取相似度最高的。
+    /// </summary>
+    private static FeatureBox? FindTargetMemberInfoFeature(ChaosModePage page)
+    {
+        var region = new RelativeRegion(0.005, 0.018, 0.080, 0.343);
+        return new[] { "memberinfo", "memberinfo2" }
+            .Select(name => FindFeatureOne(page, name, region))
+            .Where(feature => feature is not null)
+            .OrderByDescending(feature => feature!.Confidence)
+            .FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Python #17 不看是否已从 #3 进来：画面上出现 memberinfo 就处理信息统计页面。
+    /// C# 只在本次任务还没取到头像（<see cref="ChaosRunState.SaveTargetMember"/> = false）时接手（有意差异：
+    /// 已有头像时不因手动打开信息统计页面重复截取）。
+    /// </summary>
+    private static bool ShouldEnterTargetMemberArchive(ChaosModePage page)
+        => !page.State.SaveTargetMember && FindTargetMemberInfoFeature(page) is not null;
+
+    // Python handle_archive_target_member (utils_chaos.py:606)：保存目标主战员运行时头像特征。
     private async ValueTask<bool> HandleTargetMemberArchiveAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
     {
         if (!_targetMemberArchiveFlow.IsActive)
         {
-            return false;
+            if (!ShouldEnterTargetMemberArchive(page))
+            {
+                return false;
+            }
+
+            _targetMemberArchiveFlow.BeginOpeningStatistics(DateTimeOffset.UtcNow);
+            page.Context.LogInfo("检测到信息统计页面，接手刷存档主战员头像处理。", "activity");
         }
 
         var targetName = page.Context.GetTaskConfig("刷存档主战员", string.Empty).Trim();
-        if (targetName.Length == 0)
+        if (targetName.Length == 0
+            && _targetMemberArchiveFlow.Phase != TargetMemberArchivePhase.ClosingStatistics)
         {
-            _targetMemberArchiveFlow.Fail();
-            page.Context.LogInfo("刷存档主战员为空，已退出主战员头像捕获。", "warning");
+            // Python utils_chaos.py:624-628：没配置刷存档主战员时只关闭页面，不写 save_target_member。
+            // 还没进到信息统计页面（看不到 memberinfo、也不是主战员列表）时不点关闭，直接退出流程。
+            if (_targetMemberArchiveFlow.Phase == TargetMemberArchivePhase.OpeningStatistics
+                && FindTargetMemberInfoFeature(page) is null)
+            {
+                _targetMemberArchiveFlow.Fail();
+                page.Context.LogInfo("刷存档主战员为空，已退出主战员头像捕获。", "warning");
+                return false;
+            }
+
+            page.Context.LogInfo("未配置刷存档主战员，关闭信息统计页面。", "activity");
+            await CloseTargetMemberArchiveAsync(page, cancellationToken).ConfigureAwait(false);
+            _targetMemberArchiveFlow.BeginClosingStatistics(DateTimeOffset.UtcNow);
             return true;
         }
 
         if (_targetMemberArchiveFlow.Phase == TargetMemberArchivePhase.OpeningStatistics)
         {
-            var memberInfo = FindFeatureOne(
-                    page,
-                    "memberinfo",
-                    new RelativeRegion(0.005, 0.018, 0.080, 0.343))
-                ?? FindFeatureOne(
-                    page,
-                    "memberinfo2",
-                    new RelativeRegion(0.005, 0.018, 0.080, 0.343));
+            var memberInfo = FindTargetMemberInfoFeature(page);
             if (memberInfo is null)
             {
                 var now = DateTimeOffset.UtcNow;
@@ -3685,7 +3787,9 @@ public sealed partial class ChaosModeTask : ITaskModule
                 return true;
             }
 
-            page.Context.LogInfo("检测到信息统计页面，打开主战员信息", "activity");
+            page.Context.LogInfo(
+                $"检测到信息统计页面，点击「{memberInfo.FeatureName}」，相似度={memberInfo.Confidence:0.0000}",
+                "activity");
             await ClickPointAsync(
                     page,
                     new RelativePoint(memberInfo.CenterX(page.Frame.Width), memberInfo.CenterY(page.Frame.Height)),
@@ -3779,9 +3883,11 @@ public sealed partial class ChaosModeTask : ITaskModule
                 return true;
             }
 
+            // Python 读到三个空名字即「三个主战员均未命中」，同样写 save_target_member = True（utils_chaos.py:698-700）。
             page.Context.LogInfo(
-                $"等待主战员列表超时（{_targetMemberArchiveFlow.Elapsed(now).TotalSeconds:0.0}秒），已取消本次头像捕获。",
+                $"等待主战员列表超时（{_targetMemberArchiveFlow.Elapsed(now).TotalSeconds:0.0}秒），三个主战员均未命中刷存档主战员「{targetName}」，本次任务不再获取头像。",
                 "warning");
+            page.State.SaveTargetMember = true;
             await CloseTargetMemberArchiveAsync(page, cancellationToken).ConfigureAwait(false);
             _targetMemberArchiveFlow.BeginClosingStatistics(DateTimeOffset.UtcNow);
             return true;
@@ -3798,9 +3904,11 @@ public sealed partial class ChaosModeTask : ITaskModule
         {
             page.Context.LogInfo(
                 targetIndex < 0
-                    ? $"三个主战员均未命中刷存档主战员「{targetName}」，已取消本次头像捕获。"
+                    ? $"三个主战员均未命中刷存档主战员「{targetName}」，本次任务不再获取头像。"
                     : "当前特征匹配器不支持运行时模板，无法保存目标主战员头像。",
                 "warning");
+            // Python utils_chaos.py:698-700：没命中也写 save_target_member = True，#3 本次任务不会再打开信息统计页面。
+            page.State.SaveTargetMember = true;
             await CloseTargetMemberArchiveAsync(page, cancellationToken).ConfigureAwait(false);
             _targetMemberArchiveFlow.BeginClosingStatistics(DateTimeOffset.UtcNow);
             return true;
@@ -3845,7 +3953,10 @@ public sealed partial class ChaosModeTask : ITaskModule
             new RelativePoint(0.960, 0.054),
             "关闭信息统计页面",
             cancellationToken);
-    // Python handle_equipment (utils.py:2711)：普通装备选择/安装流程，暂不接刻印专业模式。
+    // Python handle_equipment (utils.py:3193)：装备选择/安装界面。按装备位优先级 + 品质选择，遵守独特装备规则，
+    // 获得装备页面检查混沌装备不符重开，并维护目标主战员的装备位记录。
+    // 刻印分支（刷装备刻印 / 装备刻印优先级 / 刻印专业模式）在 HandleEquipmentInstallAsync 里，规则见 ChaosEngravingLogic。
+    // C# 在 Python 之外多了选人后的确认等待、候选点击后的过渡等待（EquipmentChoice* / EquipmentInstall* 状态）。
     private static async ValueTask<bool> HandleEquipmentAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
@@ -3992,18 +4103,19 @@ public sealed partial class ChaosModeTask : ITaskModule
     private static void BeginEquipmentInstallAttempt(
         ChaosModePage page,
         int slot,
-        ChaosEquipmentCandidate candidate)
+        ChaosEquipmentCandidate candidate,
+        string recordedDescription)
     {
         page.State.PendingEquipmentInstall = new EquipmentPendingInstall(
             slot,
             candidate.Name,
-            candidate.Description,
+            recordedDescription,
             candidate.Quality,
             page.State.EquipmentNames[slot],
             page.State.EquipmentDescriptions[slot],
             page.State.EquipmentQualities[slot]);
         page.State.EquipmentNames[slot] = candidate.Name;
-        page.State.EquipmentDescriptions[slot] = candidate.Description;
+        page.State.EquipmentDescriptions[slot] = recordedDescription;
         page.State.EquipmentQualities[slot] = candidate.Quality;
         BeginEquipmentInstallConfirmation(page);
     }
@@ -4140,31 +4252,61 @@ public sealed partial class ChaosModeTask : ITaskModule
             return true;
         }
 
-        var bottomButtons = FindOcrBoxes(page, new RelativeRegion(0.013, 0.881, 0.992, 0.994));
-        var cancelBox = bottomButtons.FirstOrDefault(line => ContainsAny(page, line, "取消"));
-        var purchaseBox = bottomButtons.FirstOrDefault(line => ContainsAny(page, line, "购买"));
-        var priceBox = bottomButtons.FirstOrDefault(line => Regex.IsMatch(line.Text.Trim(), @"^\d+$"));
+        // Python handle_equipment (utils.py:3205-3264)：底部文字里取第一个含「取消」、第一个含「购买」、第一个整段都是数字的（价格）；
+        // 「取消」「购买」都有就是德朗商店点开装备后的购买装备页面，否则是白拿装备的获得装备页面。
+        var purchaseBottomBoxes = FindOcrBoxes(page, new RelativeRegion(0.013, 0.881, 0.992, 0.994))
+            .Where(line => line.Text.Trim().Length > 0)
+            .ToArray();
+        var cancelBox = purchaseBottomBoxes.FirstOrDefault(line => ContainsAny(page, line, "取消"));
+        var purchaseBox = purchaseBottomBoxes.FirstOrDefault(line => ContainsAny(page, line, "购买"));
+        var priceBox = purchaseBottomBoxes.FirstOrDefault(line => Regex.IsMatch(line.Text.Trim(), @"^\d+$"));
         var isPurchasePage = cancelBox is not null && purchaseBox is not null;
-        int? equipmentPrice = priceBox is null ? null : ParseDiscountedPrice(priceBox.Text);
+        int? equipmentPrice = null;
         var currentCredit = 0;
         if (isPurchasePage)
         {
+            OnEquipmentPurchasePageOpened(page);
+            equipmentPrice = priceBox is null ? null : ParseDiscountedPrice(priceBox.Text);
             currentCredit = GetCurrentCredit(page);
-            if (equipmentPrice is int price && price > currentCredit)
+            page.Context.LogInfo(
+                $"购买装备页面: 当前信用点={currentCredit}，OCR价格=「{priceBox?.Text ?? string.Empty}」，"
+                + $"实际价格={(equipmentPrice is int known ? known.ToString(System.Globalization.CultureInfo.InvariantCulture) : "未知")}");
+            if (equipmentPrice is null)
             {
-                page.Context.LogInfo($"装备价格{price}大于当前信用点{currentCredit}，点击取消。", "activity");
+                page.Context.LogInfo("购买装备页面未识别到价格，按价格低于当前信用点继续购买");
+            }
+            else if (equipmentPrice.Value > currentCredit)
+            {
+                page.Context.LogInfo($"装备价格{equipmentPrice}大于当前信用点{currentCredit}，点击「取消」", "activity");
                 await ClickTextAsync(page, cancelBox!, "取消购买装备", cancellationToken).ConfigureAwait(false);
                 return true;
             }
+
+            // Python utils.py:3252-3264：⚙「刷装备刻印」开启时，信用点低于 ⚙「刷装备刻印信用点下限」（> 0）就不评估，点「取消」。
+            if (IsEquipmentEngravingEnabled(page))
+            {
+                var creditFloor = EngravingCreditFloor(page);
+                if (creditFloor > 0 && currentCredit < creditFloor)
+                {
+                    page.Context.LogInfo(
+                        $"刷装备刻印: 当前信用点{currentCredit}低于下限{creditFloor}，跳过本次购买评估，点击「取消」",
+                        "activity");
+                    await ClickTextAsync(page, cancelBox!, "刷装备刻印：信用点低于下限，取消购买装备", cancellationToken)
+                        .ConfigureAwait(false);
+                    return true;
+                }
+            }
         }
 
-        var refineCandidates = bottomButtons
-            .Where(line => RelativeRegionContains(line, page, new RelativeRegion(0.563, 0.881, 0.998, 0.997)))
+        // Python utils.py:3269-3277：底部按钮（右下角区域、非空）全是「提炼」时直接提炼，
+        // 之后弹出的「以信用点接收」由 refine-equipment-credit 路由处理。
+        var bottomButtons = FindOcrBoxes(page, new RelativeRegion(0.563, 0.881, 0.998, 0.997))
+            .Where(line => line.Text.Trim().Length > 0)
             .ToArray();
-        var refineBoxes = refineCandidates
+        var refineBoxes = bottomButtons
             .Where(line => ContainsAny(page, line, "提炼"))
             .ToArray();
-        if (refineBoxes.Length > 0 && refineBoxes.Length == refineCandidates.Length)
+        if (refineBoxes.Length > 0 && refineBoxes.Length == bottomButtons.Length)
         {
             page.Context.LogInfo("安装装备界面只有提炼按钮，直接点击提炼。", "activity");
             await ClickTextAsync(page, refineBoxes[0], "提炼装备", cancellationToken).ConfigureAwait(false);
@@ -4192,10 +4334,13 @@ public sealed partial class ChaosModeTask : ITaskModule
                 "warning");
             if (isPurchasePage)
             {
+                page.Context.LogInfo("购买装备无法识别装备信息，点击「取消」", "activity");
                 await ClickTextAsync(page, cancelBox!, "取消购买装备", cancellationToken).ConfigureAwait(false);
                 return true;
             }
 
+            // 有意差异（C# 既有兜底）：Python 获得装备页面认不出装备时一直返回 False 等待；
+            // C# 连续 5 帧认不出就提炼本次装备，避免停在本页。
             if (candidateMiss >= EquipmentInstallCandidateMissLimit)
             {
                 page.State.ResetRecognitionMiss(EquipmentInstallCandidateMissKey);
@@ -4219,6 +4364,7 @@ public sealed partial class ChaosModeTask : ITaskModule
             return false;
         }
 
+        page.State.ResetRecognitionMiss(EquipmentInstallCandidateMissKey);
         page.Context.LogInfo($"待安装装备描述: 「{candidate.Description}」");
         var memberTags = FindMemberLevelTags(page, new RelativeRegion(0.609, 0.290, 0.652, 0.789));
         var targetMemberIndex = FindTargetMemberIndex(
@@ -4226,12 +4372,11 @@ public sealed partial class ChaosModeTask : ITaskModule
             memberTags,
             new RelativeRegion(0.607, 0.192, 0.739, 0.856),
             "target_member_tiny");
-        var tracksTargetMember = page.Context
-            .GetTaskConfig("刷存档主战员", string.Empty)
-            .Trim()
-            .Length > 0;
-        var preferredMemberIndex = targetMemberIndex
-                                   ?? (!tracksTargetMember && memberTags.Count > 0 ? 0 : null);
+        var tracksTargetMember = TracksTargetMember(page);
+        // Python utils.py:3309：跟踪刷存档主战员时目标 = 认出的那一行（可能为空）；不跟踪时取第 1 个主战员。
+        int? preferredMemberIndex = tracksTargetMember
+            ? targetMemberIndex
+            : memberTags.Count > 0 ? 0 : null;
         if (tracksTargetMember && targetMemberIndex is null && memberTags.Count > 0)
         {
             page.Context.LogInfo(
@@ -4239,61 +4384,108 @@ public sealed partial class ChaosModeTask : ITaskModule
                 "warning");
         }
 
+        var catalog = ChaosEquipmentCatalog.Default;
         var slot = candidate.Slot;
-        var currentName = page.State.EquipmentNames[slot];
+        var (currentName, _) = CurrentEquipmentForSlot(page, slot);
         var currentQuality = page.State.EquipmentQualities[slot];
-        if (currentQuality.Length == 0 && currentName.Length == 0)
+        var shouldInstall = false;
+        var installReason = "未找到目标主战员";
+
+        // Python utils.py:3317-3336（r.engraving.2 ②）：购买页取商店点开商品时记下的角标结论（获得页 = 未知），
+        // 再用描述里的刻印图标兜底；读 ⚙「装备刻印优先级」。结果供刻印规则和装上后的槽位描述使用。
+        var shopBadge = isPurchasePage ? page.State.ShopOpenedHasEngraving : null;
+        var candidateHasEngraving = ChaosEngravingLogic.ResolveCandidateEngravingFlag(shopBadge, candidate.Description);
+        if (candidateHasEngraving == true && shopBadge != true)
         {
-            // 槽位里已经有彩色图标 = 已经穿了装备，但这一局还没记录它的品质：
-            // 先按颜色猜一次，猜不出就标记为"占用/未知"，避免用任意装备覆盖需求装备。
-            var slotX = EquipmentSlotIconX[slot];
-            var guessed = ChaosEquipmentLogic.GuessQualityFromSlot(page.Frame, slotX, MemberSlotIconY);
-            if (guessed.Length > 0)
+            page.Context.LogInfo(
+                $"待选装备描述里检测到刻印图标，判定为自带刻印（角标信息={(shopBadge is null ? "None" : shopBadge.Value ? "True" : "False")}）");
+        }
+
+        var engravingKeywords = EngravingKeywords(page);
+        var candidateUnique = ChaosEquipmentLogic.CandidateIsUnique(candidate, catalog);
+        if (candidateUnique)
+        {
+            page.Context.LogInfo($"待安装装备「{candidate.Name}」是独特装备");
+        }
+
+        if (!isPurchasePage)
+        {
+            // r.chaos-equipment：混沌系列装备只由怪物（章鱼）掉落，只在获得装备页面检查，购买装备页面不查。
+            // 和 Python 一样在下面按实时颜色刷新装备位之前调用，用的是上一次留下的装备位记录。
+            CheckChaosEquipmentDrop(page, candidate.OcrName);
+        }
+
+        if (preferredMemberIndex is int preferredIndex)
+        {
+            RefreshTargetEquipmentSlots(page, memberTags[preferredIndex]);
+
+            // 装备位按实时颜色刷新后，重新计算候选装备实际生效的优先级：独特装备限制依赖目标主战员当前装着什么。
+            var effectivePriority = EffectiveEquipmentPriority(page, slot);
+            if (!effectivePriority.SequenceEqual(candidate.Priority, StringComparer.Ordinal))
             {
-                currentQuality = guessed;
-                page.Context.LogInfo(
-                    $"{slot + 1}号位已有装备，按图标颜色推断品质为「{guessed}」。",
-                    "activity");
+                var (canonicalName, effectiveRank) = ChaosEquipmentLogic.MatchEquipmentName(
+                    candidate.OcrName,
+                    effectivePriority);
+                candidate = candidate with
+                {
+                    Priority = effectivePriority,
+                    Rank = effectiveRank,
+                    Name = canonicalName ?? candidate.OcrName
+                };
             }
-            else if (ChaosEquipmentLogic.IsSlotOccupied(page.Frame, slotX, MemberSlotIconY)
-                     && candidate.Rank is null)
+
+            (currentName, _) = CurrentEquipmentForSlot(page, slot);
+            currentQuality = page.State.EquipmentQualities[slot];
+            if (IsEquipmentEngravingEnabled(page))
             {
-                // 配置里点名的装备不受这条限制：宁可覆盖也要拿到需求装备。
-                page.Context.LogInfo(
-                    $"{slot + 1}号位已有装备但无法判断品质，且「{candidate.Name}」不是配置目标，本次不覆盖。",
-                    "warning");
-                return true;
+                // Python utils.py:3372-3384 r.engraving：刷装备刻印模式整体改用「是否推进目标名+目标刻印进展」，
+                // 目标名 = 该位生效优先级，不再比优先级 + 品质（独特装备限制仍在下面统一处理）。
+                var decision = ChaosEngravingLogic.ShouldAssignToTargetMember(
+                    currentName,
+                    page.State.EquipmentDescriptions[slot],
+                    candidate.Name,
+                    candidate.Description,
+                    candidate.Priority,
+                    engravingKeywords,
+                    candidateHasEngraving);
+                shouldInstall = decision.ShouldInstall;
+                installReason = decision.Reason;
             }
-            else if (candidate.Rank is not null)
+            else
             {
+                var decision = ChaosEquipmentLogic.DecideInstall(currentName, currentQuality, candidate);
+                shouldInstall = decision.ShouldInstall;
+                installReason = decision.Reason;
+            }
+
+            // r.unique-equipment（所有模式）：1/2/3号位一共只能装备一件独特装备；配置了独特装备时，未配置的独特装备不占名额。
+            var uniqueBlockReason = UniqueEquipmentBlockReason(page, candidate, candidateUnique);
+            if (shouldInstall && uniqueBlockReason.Length > 0)
+            {
+                shouldInstall = false;
+                installReason = uniqueBlockReason;
                 page.Context.LogInfo(
-                    $"{slot + 1}号位已有装备但品质未知，但「{candidate.Name}」是配置目标装备，允许替换。",
+                    $"独特装备限制: {slot + 1}号位装备「{candidate.Name}」不装给目标主战员（{uniqueBlockReason}）",
                     "activity");
             }
         }
 
-        var otherSlotQualities = page.State.EquipmentQualities
-            .Where((_, index) => index != slot)
-            .ToArray();
-        var decision = ChaosEquipmentLogic.DecideInstall(
-            currentName,
-            currentQuality,
-            candidate,
-            otherSlotQualities);
-
-        if (decision.ShouldInstall && preferredMemberIndex is int preferredIndex)
+        if (shouldInstall && preferredMemberIndex is int chosenIndex)
         {
-            var chosen = memberTags[preferredIndex];
-            var clickY = (chosen.Region.Y + (chosen.Region.Height / 2d)) / page.Frame.Height;
+            var chosen = memberTags[chosenIndex];
+            var clickY = LevelTagCenter(page, chosen).Y;
+            // Python utils.py:3413：不跟踪刷存档主战员，或认出了刷存档主战员，才写装备位记录（走到这里恒为真）。
+            var recordSlot = !tracksTargetMember || targetMemberIndex is not null;
             var targetLabel = targetMemberIndex is int matchedIndex
                 ? $"刷存档主战员（第{matchedIndex + 1}号）"
                 : "第1号主战员";
+            var currentNameLabel = currentName.Length == 0 ? "未知" : currentName;
+            var currentQualityLabel = currentQuality.Length == 0 ? "未知" : currentQuality;
             page.State.ObtainedEquipment.Add(
-                $"{slot + 1}号位「{candidate.Name}」({candidate.Quality}) 替换「{(currentName.Length == 0 ? "未知" : currentName)}」({(currentQuality.Length == 0 ? "未知" : currentQuality)})");
+                $"{slot + 1}号位「{candidate.Name}」({candidate.Quality}) 替换「{currentNameLabel}」({currentQualityLabel})");
             page.Context.LogInfo(
                 $"{slot + 1}号位装备「{candidate.Name}」({candidate.Quality}) 优于当前装备"
-                + $"「{(currentName.Length == 0 ? "未知" : currentName)}」({(currentQuality.Length == 0 ? "未知" : currentQuality)})，"
-                + $"原因={decision.Reason}，安装给{targetLabel}。",
+                + $"「{currentNameLabel}」({currentQualityLabel})，原因={installReason}，安装给{targetLabel}。",
                 "activity");
             await ClickPointAsync(
                     page,
@@ -4314,29 +4506,142 @@ public sealed partial class ChaosModeTask : ITaskModule
                 return true;
             }
 
+            // Python utils.py:3415-3431（r.engraving.2 ③，所有模式）：候选不带刻印时覆盖会继承该位原刻印，
+            // 该位记录的描述保留原描述；候选自带刻印才换成候选描述。
+            var recordedDescription = ChaosEngravingLogic.ResolveSlotDescriptionAfterInstall(
+                page.State.EquipmentDescriptions[slot],
+                candidate.Description,
+                engravingKeywords,
+                candidateHasEngraving);
+            if (recordSlot
+                && !string.Equals(recordedDescription, candidate.Description.Trim(), StringComparison.Ordinal))
+            {
+                page.Context.LogInfo(
+                    $"{slot + 1}号位装备「{candidate.Name}」不带刻印，覆盖后继承该槽位原有刻印，槽位描述继续记录为「{recordedDescription}」",
+                    "activity");
+            }
+
             if (isPurchasePage)
             {
-                page.State.EquipmentNames[slot] = candidate.Name;
-                page.State.EquipmentDescriptions[slot] = candidate.Description;
-                page.State.EquipmentQualities[slot] = candidate.Quality;
+                if (recordSlot)
+                {
+                    page.State.EquipmentNames[slot] = candidate.Name;
+                    page.State.EquipmentDescriptions[slot] = recordedDescription;
+                    page.State.EquipmentQualities[slot] = candidate.Quality;
+                }
+
+                page.Context.LogInfo(
+                    $"购买装备分配完成，价格={equipmentPrice?.ToString() ?? "未知"}，当前信用点={currentCredit}，点击「购买」",
+                    "activity");
                 await ClickTextAsync(page, purchaseBox!, "购买装备", cancellationToken).ConfigureAwait(false);
                 return true;
             }
 
-            // Records the rollback snapshot, applies the slot state and starts confirmation.
-            BeginEquipmentInstallAttempt(page, slot, candidate);
+            if (recordSlot)
+            {
+                // Records the rollback snapshot, applies the slot state and starts confirmation.
+                BeginEquipmentInstallAttempt(page, slot, candidate, recordedDescription);
+            }
+            else
+            {
+                BeginEquipmentInstallConfirmation(page);
+            }
+
             return true;
         }
 
-        var otherMembers = memberTags
+        var engravingMode = IsEquipmentEngravingEnabled(page);
+        if (isPurchasePage && engravingMode)
+        {
+            // Python utils.py:3456-3470：记下这件不满足刻印（用 OCR 原名，和货架上的文字口径一致），
+            // 本次货架周期内商店不再点开它；再点「取消」。
+            page.Context.LogInfo(
+                $"刷装备刻印: {slot + 1}号位装备「{candidate.Name}」不满足刻印进展，原因={installReason}，放弃购买，点击「取消」",
+                "activity");
+            MarkShopEngravingRejected(page, candidate.OcrName);
+            await ClickTextAsync(page, cancelBox!, "刷装备刻印：放弃购买装备", cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        // Python utils.py:3472：没开刷装备刻印时，已认出刷存档主战员的商店装备用不上就取消，不再买给其他主战员。
+        if (isPurchasePage && tracksTargetMember && targetMemberIndex is not null)
+        {
+            page.Context.LogInfo(
+                $"商店装备「{candidate.Name}」无需安装给目标主战员({installReason})，点击「取消」",
+                "activity");
+            await ClickTextAsync(page, cancelBox!, "刷存档主战员用不上，取消购买装备", cancellationToken)
+                .ConfigureAwait(false);
+            return true;
+        }
+
+        // Python utils.py:3479-3501 刻印专业模式（r.engraving.2 should_refine_free_equipment）：免费获得的装备
+        // 不能推进刻印进展就直接提炼成信用点，不转给其他主战员；找不到「提炼」回退到原分配逻辑。
+        if (ChaosEngravingLogic.ShouldRefineFreeEquipment(
+                isPurchasePage,
+                engravingMode,
+                IsEngravingProModeEnabled(page),
+                slotEvaluated: preferredMemberIndex is not null,
+                assignToTargetMember: shouldInstall))
+        {
+            var proModeRefineBox = FindRefineBox(page);
+            if (proModeRefineBox is not null)
+            {
+                page.Context.LogInfo(
+                    $"刻印专业模式: 免费获得的{slot + 1}号位装备「{candidate.Name}」不能推进刻印进展，原因={installReason}，直接点击提炼换成信用点",
+                    "activity");
+                await ClickTextAsync(page, proModeRefineBox, "刻印专业模式：提炼装备", cancellationToken)
+                    .ConfigureAwait(false);
+                page.State.BossEquipmentRewardAwaitingAllocation = false;
+                return true;
+            }
+
+            page.Context.LogInfo("刻印专业模式: 未找到提炼按钮，回退到原分配逻辑", "warning");
+        }
+
+        // Python utils.py:3506：没开刷装备刻印时，刷存档主战员不需要的免费装备直接提炼。
+        var refineBox = FindRefineBox(page);
+        if (!engravingMode
+            && tracksTargetMember
+            && targetMemberIndex is not null
+            && refineBox is not null)
+        {
+            page.Context.LogInfo(
+                $"{slot + 1}号位无需替换当前装备「{currentName}」({installReason})，刷存档主战员不需要的装备直接点击「提炼」",
+                "activity");
+            await ClickTextAsync(page, refineBox, "刷存档主战员不需要，点击提炼", cancellationToken)
+                .ConfigureAwait(false);
+            page.State.BossEquipmentRewardAwaitingAllocation = false;
+            return true;
+        }
+
+        // Python utils.py:3522：其他主战员 = 除目标主战员以外的（目标为空时就是全部，可能随机到刷存档主战员本人）。
+        IReadOnlyList<OcrTextLine> otherMembers = memberTags
             .Where((_, index) => index != preferredMemberIndex)
             .ToArray();
-        if (otherMembers.Length > 0)
+        if (otherMembers.Count > 0 && candidateUnique)
         {
-            var chosen = otherMembers[0];
-            var clickY = (chosen.Region.Y + (chosen.Region.Height / 2d)) / page.Frame.Height;
+            // 其他主战员同样只能装一件独特装备：别的装备位已经是独特装备（颜色「传说」）的人不选。
+            var freeMembers = otherMembers
+                .Where(tag => !ChaosEquipmentLogic.HasUniqueInOtherSlot(ReadMemberEquipmentQualities(page, tag), slot))
+                .ToArray();
+            if (freeMembers.Length < otherMembers.Count)
+            {
+                page.Context.LogInfo(
+                    $"独特装备限制: {otherMembers.Count - freeMembers.Length}名其他主战员已装备独特装备，不再分配给他们",
+                    "activity");
+            }
+
+            otherMembers = freeMembers;
+        }
+
+        if (otherMembers.Count > 0)
+        {
+            var chosen = RandomChoice(page, otherMembers);
+            var clickY = LevelTagCenter(page, chosen).Y;
             page.Context.LogInfo(
-                $"{slot + 1}号位无需替换当前装备「{currentName}」，原因={decision.Reason}，安装给其他主战员。",
+                tracksTargetMember && targetMemberIndex is null
+                    ? "未识别到刷存档主战员，随机安装给其他主战员"
+                    : $"{slot + 1}号位无需替换当前装备「{currentName}」，原因={installReason}，随机安装给其他主战员",
                 "activity");
             await ClickPointAsync(
                     page,
@@ -4352,29 +4657,29 @@ public sealed partial class ChaosModeTask : ITaskModule
                 return true;
             }
 
-            if (!isPurchasePage)
-            {
-                BeginEquipmentInstallConfirmation(page);
-            }
-
             if (isPurchasePage)
             {
+                page.Context.LogInfo(
+                    $"购买装备分配给其他主战员，价格={equipmentPrice?.ToString() ?? "未知"}，当前信用点={currentCredit}，点击「购买」",
+                    "activity");
                 await ClickTextAsync(page, purchaseBox!, "购买装备", cancellationToken).ConfigureAwait(false);
                 return true;
             }
 
+            BeginEquipmentInstallConfirmation(page);
             return true;
         }
 
         if (isPurchasePage)
         {
+            page.Context.LogInfo("购买装备无法分配给任何主战员，点击「取消」", "activity");
             await ClickTextAsync(page, cancelBox!, "购买装备无法分配，取消", cancellationToken).ConfigureAwait(false);
             return true;
         }
 
-        var refineBox = FindRefineBox(page);
         if (refineBox is not null)
         {
+            page.Context.LogInfo($"{slot + 1}号位无需替换且没有其他主战员可选，点击提炼", "activity");
             await ClickTextAsync(page, refineBox, "无需替换装备，点击提炼", cancellationToken).ConfigureAwait(false);
             page.State.BossEquipmentRewardAwaitingAllocation = false;
             return true;
@@ -4390,6 +4695,10 @@ public sealed partial class ChaosModeTask : ITaskModule
             new RelativeRegion(0.267, 0.867, 0.991, 0.979),
             GameText(page, "确认"));
 
+    // Python handle_equipment (utils.py:3572-3667)：右上角没有「请选择主战员」的二选一选择装备界面（4/4）。
+    // 两件都识别成功才选；先排除独特装备限制下装不上目标主战员的（只查词典），再从 1 号位到 3 号位找第一件
+    // 「装备位没记录装备，或排名比当前装备靠前」的；都没有就优先随机选装备位空着的，再没有就随机选。
+    // 这里不查混沌装备，也不用刻印规则。点完候选后由安装装备界面继续处理。
     private static async ValueTask<bool> HandleEquipmentChoiceAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
@@ -4413,22 +4722,76 @@ public sealed partial class ChaosModeTask : ITaskModule
             candidates.Add(candidate);
         }
 
+        page.Context.LogInfo(
+            $"检测到选择装备界面，候选装备: {string.Join("、", candidates.Select(candidate => $"「{candidate.OcrName}」({candidate.Slot + 1}号位)"))}");
+
+        // 独特装备限制：拿到也装不上目标主战员的独特装备不优先选（选择界面的取色位置不可靠，只按词典判断是不是独特装备）。
+        var catalog = ChaosEquipmentCatalog.Default;
+        var blockedIndexes = new HashSet<int>();
+        for (var index = 0; index < candidates.Count; index++)
+        {
+            var candidate = candidates[index];
+            var reason = UniqueEquipmentBlockReason(
+                page,
+                candidate,
+                ChaosEquipmentLogic.CandidateIsUnique(candidate, catalog, useColor: false));
+            if (reason.Length > 0)
+            {
+                blockedIndexes.Add(index);
+                page.Context.LogInfo(
+                    $"独特装备限制: 候选装备「{candidate.Name}」不优先选择（{reason}）",
+                    "activity");
+            }
+        }
+
         ChaosEquipmentCandidate? chosen = null;
         for (var slot = 0; slot < 3 && chosen is null; slot++)
         {
-            var currentName = page.State.EquipmentNames[slot];
-            var priority = candidates.FirstOrDefault(candidate => candidate.Slot == slot)?.Priority ?? [];
-            var currentRank = ChaosEquipmentLogic.EquipmentRank(currentName, priority);
-            chosen = candidates.FirstOrDefault(candidate => candidate.Slot == slot
-                && candidate.Rank is not null
-                && (currentName.Length == 0 || candidate.Rank < currentRank));
+            var (currentName, currentRank) = CurrentEquipmentForSlot(page, slot);
+            for (var index = 0; index < candidates.Count; index++)
+            {
+                var candidate = candidates[index];
+                if (candidate.Slot != slot || candidate.Rank is null || blockedIndexes.Contains(index))
+                {
+                    continue;
+                }
+
+                if (currentName.Length == 0 || candidate.Rank < currentRank)
+                {
+                    chosen = candidate;
+                    page.Context.LogInfo(
+                        $"优先选择{slot + 1}号位装备「{candidate.Name}」，当前装备「{currentName}」",
+                        "activity");
+                    break;
+                }
+            }
         }
 
-        chosen ??= candidates.FirstOrDefault(candidate => page.State.EquipmentNames[candidate.Slot].Length == 0);
         if (chosen is null)
         {
-            page.Context.LogInfo("候选装备均未命中升级条件，选择第一个候选。", "activity");
-            chosen = candidates[0];
+            var selectable = candidates
+                .Where((_, index) => !blockedIndexes.Contains(index))
+                .ToArray();
+            if (selectable.Length == 0)
+            {
+                selectable = candidates.ToArray();
+            }
+
+            var emptySlotCandidates = selectable
+                .Where(candidate => CurrentEquipmentForSlot(page, candidate.Slot).Name.Length == 0)
+                .ToArray();
+            if (emptySlotCandidates.Length > 0)
+            {
+                chosen = RandomChoice(page, emptySlotCandidates);
+                page.Context.LogInfo(
+                    $"候选装备均未命中升级条件，优先选择空缺的{chosen.Slot + 1}号位装备「{chosen.OcrName}」",
+                    "activity");
+            }
+            else
+            {
+                page.Context.LogInfo("候选装备均未命中升级条件且对应位置均非空，随机选择一个装备", "activity");
+                chosen = RandomChoice(page, selectable);
+            }
         }
 
         await ClickPointAsync(
@@ -4442,6 +4805,9 @@ public sealed partial class ChaosModeTask : ITaskModule
         return true;
     }
 
+    // Python _equipment_info (utils.py:3066)：读名称 / 类型 / 描述三个区域；名称为空就识别失败。
+    // 先按装备词典定装备位，查不到再按类型文字（攻击力 / 防御力 / 生命值）；优先级用该位的生效优先级；
+    // 品质取固定点 (0.117, 0.409) 的颜色（不识别空槽；二选一界面两件候选读的是同一个点，那里不用品质）。
     private static ChaosEquipmentCandidate? ReadEquipmentCandidate(
         ChaosModePage page,
         RelativeRegion nameRegion,
@@ -4458,16 +4824,30 @@ public sealed partial class ChaosModeTask : ITaskModule
             return null;
         }
 
-        var slot = ChaosEquipmentCatalog.Default.FindSlot(ocrName)
-                   ?? ChaosEquipmentLogic.SlotFromType(typeText);
-        if (slot is null)
+        var slot = ChaosEquipmentCatalog.Default.FindSlot(ocrName);
+        if (slot is not null)
         {
-            return null;
+            page.Context.LogDebug($"待选装备「{ocrName}」命中装备词典，装备={slot + 1}号位");
+        }
+        else
+        {
+            if (typeText.Length == 0)
+            {
+                return null;
+            }
+
+            slot = ChaosEquipmentLogic.SlotFromType(typeText, type => GameText(page, type));
+            if (slot is null)
+            {
+                return null;
+            }
         }
 
-        var priority = page.Context.Config.GetStringList($"装备{slot.Value + 1}号位优先级");
+        var priority = EffectiveEquipmentPriority(page, slot.Value);
         var (canonicalName, rank) = ChaosEquipmentLogic.MatchEquipmentName(ocrName, priority);
         var quality = ChaosEquipmentLogic.QualityAt(page.Frame, 0.117, 0.409);
+        page.Context.LogDebug(
+            $"待选装备颜色RGB={ChaosEquipmentLogic.PixelRgb(page.Frame, 0.117, 0.409)}，识别品质={(quality.Length == 0 ? "未知" : quality)}");
         return new ChaosEquipmentCandidate(
             ocrName,
             canonicalName ?? ocrName,
@@ -4559,61 +4939,38 @@ public sealed partial class ChaosModeTask : ITaskModule
             .FirstOrDefault(line => ContainsAny(page, line, "提炼"));
 
     /// <summary>
-    /// Top-right credit counter. Probed as a narrow band instead of two points: a single
-    /// point misses whenever the OCR box drifts a few pixels, and a failed read returns 0,
-    /// which makes every shop item look unaffordable and drives the shop into "nothing to
-    /// do -&gt; leave" on a full purse.
+    /// Crop used only for the small-region re-OCR of the credit counter. It is a little wider
+    /// than Python's band (x 0.675–0.815, y 0.025–0.085) so digits whose box straddles the band
+    /// edge are not cut; the band itself is still applied to the re-read lines.
     /// </summary>
-    private static readonly RelativeRegion CreditCounterRegion = new(0.688, 0.018, 0.872, 0.100);
+    private static readonly RelativeRegion CreditCounterRegion = new(0.665, 0.015, 0.825, 0.095);
 
+    // Python _get_current_credit (utils.py:331)：规则见 ChaosShopLogic.ReadCurrentCredit。
     private static int GetCurrentCredit(ChaosModePage page)
     {
-        if (TryParseCreditFromLines(FindOcrBoxes(page, CreditCounterRegion), page, out var credit))
+        var credit = ChaosShopLogic.ReadCurrentCredit(
+            page.Recognized.Lines,
+            page.Frame.Width,
+            page.Frame.Height);
+        if (credit is not null)
         {
-            return credit;
+            return credit.Value;
         }
 
-        // Full-frame OCR downsamples 1600x900 to a 960 long side, which turns this 56x33 gold
-        // counter into ~33x20 px and reads "610" as "[ba0". Re-run OCR on the crop at native
-        // resolution (the detector never downscales a small crop) before giving up.
+        // 有意差异：Python 读不到直接返回 0。整帧 OCR 会把 1600x900 缩到长边 960，56x33 的金色
+        // 数字常被读成 "[ba0"；这里先对同一帧的裁剪区域原尺寸重识别一次，再按同样规则取值。
         var zoomed = RecognizeSmallRegion(page, CreditCounterRegion, scale: 2);
-        if (TryParseCreditFromLines(zoomed, page, out credit))
+        credit = ChaosShopLogic.ReadCurrentCredit(zoomed, page.Frame.Width, page.Frame.Height);
+        if (credit is not null)
         {
             page.Context.LogDebug($"[credit] 整帧未识别，小区域识别成功：{credit}。");
-            return credit;
+            return credit.Value;
         }
 
         page.Context.LogInfo(
             $"信用点未识别（区域原文={(zoomed.Count == 0 ? "<空>" : string.Join("|", zoomed.Select(line => line.Text)))}），本轮按 0 处理，可能跳过全部商店商品。",
             "warning");
         return 0;
-    }
-
-    private static bool TryParseCreditFromLines(
-        IReadOnlyList<OcrTextLine> lines,
-        ChaosModePage page,
-        out int credit)
-    {
-        credit = 0;
-        var bestDistance = double.MaxValue;
-        foreach (var line in lines)
-        {
-            var digits = new string(line.Text.Where(char.IsDigit).ToArray());
-            if (digits.Length is 0 or > 6 || !int.TryParse(digits, out var value) || value <= 0)
-            {
-                continue;
-            }
-
-            var centerX = (line.Region.X + (line.Region.Width / 2d)) / page.Frame.Width;
-            var distance = Math.Abs(centerX - 0.743);
-            if (distance < bestDistance)
-            {
-                bestDistance = distance;
-                credit = value;
-            }
-        }
-
-        return credit > 0;
     }
 
     /// <summary>
@@ -4711,11 +5068,9 @@ public sealed partial class ChaosModeTask : ITaskModule
     }
 
     /// <summary>
-    /// Reads the price of one shop slot. The price sits right of the credit icon on the
-    /// same row; a single-point probe returned null whenever the OCR box drifted a few
-    /// pixels, which is the main reason the shop reported "price unrecognised" and never
-    /// bought anything. This searches a narrow band and keeps the box closest to the
-    /// expected anchor, returning the raw text so a miss can be diagnosed from logs.
+    /// Python handle_shop 读价格 (utils.py:5586-5595)：先读 (icon_x+0.099, icon_y−0.001) 处的文字；
+    /// 那里没有文字框时，在图标右侧就近找能解析出价格的文字（从最右边往左取第一个，折后价在右）。
+    /// 有意差异：整帧读不出价格时，对同一帧的这一小块原尺寸重识别一次，再按同样规则取值。
     /// </summary>
     private static int? FindShopPrice(
         ChaosModePage page,
@@ -4723,65 +5078,49 @@ public sealed partial class ChaosModeTask : ITaskModule
         double iconY,
         out string evidence)
     {
-        var expectedX = iconX + 0.099;
+        var width = page.Frame.Width;
+        var height = page.Frame.Height;
+        var priceLine = FindBoxAtPoint(page, iconX + 0.099, iconY - 0.001)
+                        ?? ChaosShopLogic.FindNearbyPriceLine(page.Recognized.Lines, width, height, iconX, iconY);
+        var price = priceLine is null ? null : ParseDiscountedPrice(priceLine.Text);
+        evidence = priceLine?.Text ?? "<空>";
+        if (price is not null)
+        {
+            return price;
+        }
+
         var region = new RelativeRegion(
-            Math.Clamp(iconX + 0.020, 0, 1),
-            Math.Clamp(iconY - 0.028, 0, 1),
-            Math.Clamp(iconX + 0.160, 0, 1),
-            Math.Clamp(iconY + 0.028, 0, 1));
-
-        var raw = new List<string>();
-        var best = ParseBestPrice(page, FindOcrBoxes(page, region), expectedX, raw);
-
-        if (best is null)
+            Math.Clamp(iconX + 0.030, 0, 1),
+            Math.Clamp(iconY - 0.035, 0, 1),
+            Math.Clamp(iconX + 0.165, 0, 1),
+            Math.Clamp(iconY + 0.035, 0, 1));
+        var zoomed = RecognizeSmallRegion(page, region, scale: 2);
+        if (zoomed.Count == 0)
         {
-            // Same downsampling problem as the credit counter: prices are small gold digits
-            // that full-frame OCR reads as fragments ("35" -> "9"). Re-OCR the band at native
-            // resolution before reporting "unrecognised".
-            var zoomed = RecognizeSmallRegion(page, region, scale: 2);
-            best = ParseBestPrice(page, zoomed, expectedX, raw);
+            return null;
         }
 
-        evidence = raw.Count == 0 ? "<空>" : string.Join("|", raw);
-        return best;
+        priceLine = ChaosShopLogic.FindLineAtPoint(zoomed, width, height, iconX + 0.099, iconY - 0.001)
+                    ?? ChaosShopLogic.FindNearbyPriceLine(zoomed, width, height, iconX, iconY);
+        evidence += $"；小区域={string.Join("|", zoomed.Select(line => line.Text))}";
+        return priceLine is null ? null : ParseDiscountedPrice(priceLine.Text);
     }
 
-    private static int? ParseBestPrice(
-        ChaosModePage page,
-        IReadOnlyList<OcrTextLine> lines,
-        double expectedX,
-        List<string> raw)
-    {
-        int? best = null;
-        var bestDistance = double.MaxValue;
-        foreach (var line in lines)
-        {
-            raw.Add(line.Text);
-            var price = ParseDiscountedPrice(line.Text);
-            if (price is null)
-            {
-                continue;
-            }
-
-            var centerX = (line.Region.X + (line.Region.Width / 2d)) / page.Frame.Width;
-            var distance = Math.Abs(centerX - expectedX);
-            if (distance < bestDistance)
-            {
-                bestDistance = distance;
-                best = price;
-            }
-        }
-
-        return best;
-    }
-
-    // Python handle_view_original (utils.py:5231) 的函数名沿用了“查看原件”，
+    // Python handle_view_original (utils.py:6009) 的函数名沿用了“查看原件”，
     // 页面可能只显示顶部“查看原件/查看之前的闪光”，也可能同时显示“请决定闪光效果”。
     private static async ValueTask<bool> HandleFlashEffectAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
     {
         if (!IsFlashEffectPage(page))
+        {
+            return false;
+        }
+
+        // Python 6011：标题区域是「加工记忆 / 记忆加工」时是记忆加工页面，不归这里管。
+        var flashTitle = RegionText(page, new RelativeRegion(0.400, 0.070, 0.600, 0.175)).Replace(" ", string.Empty);
+        if (GameText(page, "加工记忆").Concat(GameText(page, "记忆加工"))
+            .Any(text => flashTitle.Contains(text, StringComparison.Ordinal)))
         {
             return false;
         }
@@ -4831,8 +5170,29 @@ public sealed partial class ChaosModeTask : ITaskModule
                         $"{card.Name}[{card.Type}]"
                         + (card.Description.Length > 0 ? $"：{TruncateForLog(card.Description, 40)}" : "：无描述")))
                 + $"  配置：{string.Join("、", flashPriority)}");
+
+            // Python 6037-6071：闪光特效刚弹出时卡面文字可能被白光挡住，最多识别 3 次。没命中优先级、
+            // 且识别还不稳定（不到 3 张、平均置信度 < 0.85，或才第 1 次）时等下一帧再识别。
+            if (page.FrameSequence - page.State.FlashEffectRetryFrameSequence > CardRetryMaxGapFrames)
+            {
+                page.State.ResetFlashEffectRetry();
+            }
+
+            var attempt = page.State.FlashEffectRetryAttempt;
+            var averageConfidence = cards.Average(card => card.Confidence);
+            var stable = cards.Count >= 3 && averageConfidence >= 0.85 && attempt >= 1;
+            if (!stable && attempt < 2)
+            {
+                page.State.FlashEffectRetryAttempt = attempt + 1;
+                page.State.FlashEffectRetryFrameSequence = page.FrameSequence;
+                page.Context.LogInfo(
+                    $"卡牌闪光页面：第{attempt + 1}次检测未命中优先级或卡面特效未稳定(平均置信度={averageConfidence:0.0000})，等待后重试",
+                    "activity");
+                return true;
+            }
         }
 
+        page.State.ResetFlashEffectRetry();
         if (chosenCard is not null)
         {
             page.Context.LogInfo($"闪光优先选择「{chosenCard.Name}」。", "activity");
@@ -4846,24 +5206,34 @@ public sealed partial class ChaosModeTask : ITaskModule
             }
         }
 
-        var targetBox = FindFeatureOne(
-            page,
-            "target",
-            new RelativeRegion(0.090, 0.179, 0.927, 0.342));
-
-        if (targetBox is not null)
+        // Python 6075-6086：先更新页面上冥想卡的状态（没选中优先级卡且没有 target → 待冥想）。
+        var targetClicks = FindTargetCardClickPoints(page);
+        UpdateMeditationStateFromFlashPage(page, cards, chosenCard, targetClicks.Count > 0);
+        if (targetClicks.Count > 0)
         {
-            var targetX = Math.Clamp(targetBox.CenterX(page.Frame.Width) - 0.0975, 0, 1);
-            var targetY = Math.Clamp(targetBox.CenterY(page.Frame.Height) + 0.2460, 0, 1);
-            page.Context.LogInfo("卡牌闪光事件检测到 target 卡牌。", "activity");
+            var targetPoint = targetClicks[0];
+            page.Context.LogInfo(
+                $"卡牌闪光事件: 检测到target卡牌，点击位置({targetPoint.X:0.000}, {targetPoint.Y:0.000})",
+                "activity");
             await ClickPointAsync(
                     page,
-                    new RelativePoint(targetX, targetY),
+                    targetPoint,
                     "选择 target 卡牌",
                     cancellationToken)
                 .ConfigureAwait(false);
             return true;
         }
+
+        // Python handle_view_original (utils.py:6097)：没命中闪光优先级、也没有 target 时，
+        // 先尝试「再次闪光」（免费优先，其次信用点；见 ChaosModeTask.Immortal.cs），点了就等下一帧。
+        if (chosenCard is null
+            && await TryFlashAgainAsync(page, cancellationToken).ConfigureAwait(false))
+        {
+            return true;
+        }
+
+        // 本页已决定选卡、不再闪光：结束「再次闪光确认」的上下文窗口（见 HasFlashAgainContext）。
+        page.State.FlashAgainClickedAt = default;
 
         if (chosenCard is null)
         {
@@ -4892,7 +5262,6 @@ public sealed partial class ChaosModeTask : ITaskModule
             page.Context.LogInfo($"未命中闪光优先级，随机选择「{chosenCard.Name}」。", "activity");
         }
 
-        UpdateMeditationStateFromSelectedFlash(page, chosenCard, flashPriority);
         await ClickPointAsync(
                 page,
                 new RelativePoint(chosenCard.X, chosenCard.Y),

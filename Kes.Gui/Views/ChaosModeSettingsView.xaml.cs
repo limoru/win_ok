@@ -46,6 +46,23 @@ public partial class ChaosModeSettingsView : UserControl
         };
         editor.ShowDialog();
     }
+
+    private void EditCountedListButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button
+            {
+                Tag: CountedListConfigOptionViewModel option
+            })
+        {
+            return;
+        }
+
+        var editor = new CountedListEditorWindow(option)
+        {
+            Owner = Window.GetWindow(this)
+        };
+        editor.ShowDialog();
+    }
     private void RoutePriorityList_PreviewMouseLeftButtonDown(
         object sender,
         MouseButtonEventArgs e)
