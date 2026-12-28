@@ -593,3 +593,37 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
 - 安全性：每帧都重新识别候选，命中目标就停；滚过头可向上滚（已有 `+3` 的回滚分支）；`MaxCardSelectScrolls = 20` 上限保持即可
 
 **现状**：未实现（只写需求）。
+
+## 记录 · 2026-12-28 23:54 战斗结束「获得奖励」页为什么耗时（领取后等满 4 帧才 repair）
+
+**日志（technical.log / analysis.log，23:54:30 ~ 23:54:41）**
+
+```
+23:54:30.926  [click] ok  msg="检测到获得奖励页面，点击领取" x=0.923 y=0.917 age=340ms
+23:54:31.732  [click] sent msg="检测到获得奖励页面，点击领取" input=806ms
+23:54:31.732  #483 route=obtain-reward  mae=37.6   handle=1009
+23:54:33.083  #485 route=obtain-reward  mae=18.5   handle=0   ← 画面在慢慢变（18.5 → 11.2 → 9.4 → 9.2）
+23:54:34.261  #486 route=obtain-reward  mae=11.2   handle=0
+23:54:35.420  #487 route=obtain-reward  mae=9.4    handle=0
+23:54:36.607  #488 route=obtain-reward  mae=9.2    handle=0
+23:54:37.757  [repair] route=obtain-reward 预期变化 4 帧未出现，判定本次动作失败，重新决策。
+23:54:37.963  [click] ok  msg="检测到获得奖励页面，点击领取" x=0.928 y=0.916   ← 再点一次
+23:54:38.764  [suppress] route=obtain-reward frames=5
+23:54:40.050  #491 route=none  mae=41.1   ← 这才离开
+```
+
+**原因**：
+
+1. **点「领取」后页面不会立刻切换**：画面在缓慢变化（整屏 mae 18.5 → 11.2 → 9.4 → 9.2），OCR 文本仍是「获得奖励」页（text 行数 62 → 67 → 59 → 70 → 68 基本不变）。
+   页面依然被 `obtain-reward` 路由命中 → 状态键没变 → 不算“页面变化”。
+2. **动作提交后进入「只验证不重复决策」的抑制期**：`ChaosModeTask.FrameBus.cs`
+   - `RepairAfterSuppressedFrames = 4`（:1048）
+   - `_suppressFrames <= RepairAfterSuppressedFrames` 时 `[decision] 本页已决策，本帧只验证不重复决策（n/4）`（:1430）
+   - 超过 4 帧才 `[repair] route=obtain-reward 预期变化 4 帧未出现，判定本次动作失败，重新决策`（:1439）→ 重新点「领取」
+3. **每帧本身 ~1.15~2.4 秒**（稳定模式）：wait ~0.83~1.04s + ocr ~0.26~0.29s + route ~50ms；动作帧 handle ~1.0s
+   → 4 个被抑制的帧 ≈ **5.7 秒**；加上 `[click] sent … input≈0.8s` 的输入耗时，一次「领取」约 **7~8 秒**。
+4. 这不是偶发：`[repair] route=obtain-reward` 在日志里出现 **11 次**（23:25、23:30、23:47、23:48、23:53、23:54 …），每次都是「领取 → 等 4 帧 → repair → 再领取 → 才切页」。
+
+**结论**：不是点击前校验（那次没有 block），是「获得奖励」页领取后的**慢速过渡画面**（mae 缓慢降到 ~9、文字不变）＋ **4 帧的 repair 等待 & 每帧 ~1.2s**。要提速可把 `obtain-reward` 的 repair 等待调短（如 1~2 帧），或识别到「领取后画面正在渐变（mae 在下降）」就直接再点 / 等它完成，而不是白等 4 帧。
+
+**现状**：未改代码（只记录分析）。
