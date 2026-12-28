@@ -3,194 +3,244 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:iconPacks="clr-namespace:MahApps.Metro.IconPacks;assembly=MahApps.Metro.IconPacks.Lucide"
         xmlns:views="clr-namespace:Kes.Gui.Views"
-        Title="战员设置"
+        Title="卡厄思模式设置"
         Width="980"
         Height="840"
         MinWidth="860"
         MinHeight="660"
         WindowStartupLocation="CenterOwner"
         Background="{StaticResource AppBackgroundBrush}">
-    <Grid Margin="22">
+    <!-- 三段：上面是方案（选方案、改名、头像），中间滚动的是方案内容，底栏是保存状态和保存按钮。 -->
+    <Grid Background="{StaticResource AppBackgroundBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="12" />
             <RowDefinition Height="*" />
-            <RowDefinition Height="12" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <StackPanel>
-            <TextBlock Text="战员设置"
+        <StackPanel Grid.Row="0" Margin="24,18,24,12">
+            <TextBlock Text="卡厄思模式设置"
                        Style="{StaticResource PageTitleText}" />
-            <TextBlock Text="保存独立配置方案后，可在外面的会话任务方案中分配给不同窗口。"
+            <TextBlock Text="一个配置方案就是下面这一整套设置；在任务页的会话卡片里给每个游戏窗口选用方案。"
                        Style="{StaticResource SecondaryText}"
+                       TextWrapping="Wrap"
                        Margin="0,4,0,0" />
 
-            <Grid Margin="0,14,0,0">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="260" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <TextBlock Text="已保存方案"
-                           Style="{StaticResource CaptionText}"
-                           VerticalAlignment="Center"
-                           Margin="0,0,10,0" />
-                <ComboBox Grid.Column="1"
-                          Height="34"
-                          ItemsSource="{Binding Profiles}"
-                          SelectedItem="{Binding SelectedProfile, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                          DisplayMemberPath="Name" />
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="10,0,0,0">
-                    <Button Style="{StaticResource BaseButton}"
-                            Command="{Binding NewProfileCommand}">
-                        <StackPanel Orientation="Horizontal">
-                            <iconPacks:PackIconLucide Kind="Plus"
-                                                      Width="14"
-                                                      Height="14"
-                                                      Margin="0,0,6,0" />
-                            <TextBlock Text="新建方案" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </Button>
-                    <Button Style="{StaticResource BaseButton}"
-                            Margin="8,0,0,0"
-                            IsEnabled="{Binding HasSelectedProfile}"
-                            Command="{Binding DeleteProfileCommand}">
-                        <StackPanel Orientation="Horizontal">
-                            <iconPacks:PackIconLucide Kind="Trash2"
-                                                      Width="14"
-                                                      Height="14"
-                                                      Margin="0,0,6,0" />
-                            <TextBlock Text="删除方案" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </Button>
-                </StackPanel>
-                <TextBlock Grid.Column="3"
-                           Text="{Binding SaveStatusText}"
-                           Style="{StaticResource SecondaryText}"
-                           VerticalAlignment="Center"
-                           Margin="12,0,0,0"
-                           TextTrimming="CharacterEllipsis" />
-            </Grid>
+            <Border Style="{StaticResource FluentCard}"
+                    Padding="16,14"
+                    Margin="0,14,0,0">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="84" />
+                        <ColumnDefinition Width="300" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="10" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="12" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
 
-            <Grid Margin="0,8,0,0">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="260" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <TextBlock Text="方案名称"
-                           Style="{StaticResource CaptionText}"
-                           VerticalAlignment="Center"
-                           Margin="0,0,10,0" />
-                <TextBox Grid.Column="1"
-                         Height="34"
-                         VerticalContentAlignment="Center"
-                         Text="{Binding ProfileName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                <Button Grid.Column="2"
-                        Content="保存方案"
-                        Style="{StaticResource PrimaryButton}"
-                        Margin="10,0,0,0"
-                        Command="{Binding SaveProfileCommand}" />
-            </Grid>
-
-            <Grid Margin="0,12,0,0">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal"
-                            VerticalAlignment="Center"
-                            Margin="0,0,12,0">
-                    <TextBlock Text="干员头像"
-                               Style="{StaticResource CaptionText}"
-                               VerticalAlignment="Center"
-                               Margin="0,0,8,0" />
-                    <TextBlock Text="{Binding AvatarCountText}"
+                    <TextBlock Text="已保存方案"
                                Style="{StaticResource SecondaryText}"
                                VerticalAlignment="Center" />
-                </StackPanel>
-                <ItemsControl Grid.Column="1"
-                              ItemsSource="{Binding AvatarPreviews}"
-                              VerticalAlignment="Center">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <WrapPanel Orientation="Horizontal" />
-                        </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Border Width="48"
-                                    Height="48"
-                                    Margin="0,0,6,0"
-                                    CornerRadius="5"
-                                    Background="#12000000"
-                                    BorderBrush="{StaticResource ControlBorderBrush}"
-                                    BorderThickness="1"
-                                    ToolTip="{Binding Label}">
-                                <Grid>
-                                    <Image Source="{Binding Preview}"
-                                           Stretch="UniformToFill" />
-                                    <Button Width="17"
-                                            Height="17"
-                                            MinWidth="0"
-                                            Padding="0"
-                                            Margin="0"
-                                            HorizontalAlignment="Right"
-                                            VerticalAlignment="Top"
-                                            Background="#D8FFFFFF"
-                                            BorderBrush="{StaticResource ControlBorderBrush}"
-                                            Command="{Binding DataContext.RemoveAvatarCommand, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
-                                            CommandParameter="{Binding}"
-                                            ToolTip="删除头像">
-                                        <iconPacks:PackIconLucide Kind="X"
-                                                                  Width="10"
-                                                                  Height="10" />
-                                    </Button>
-                                </Grid>
-                            </Border>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-                <Button Grid.Column="2"
-                        Style="{StaticResource SubtleButton}"
-                        Height="32"
-                        MinWidth="86"
-                        Margin="8,0,0,0"
-                        IsEnabled="{Binding CanAddAvatar}"
-                        Click="AddAvatarButton_Click">
-                    <StackPanel Orientation="Horizontal">
-                        <iconPacks:PackIconLucide Kind="ImagePlus"
-                                                  Width="14"
-                                                  Height="14"
-                                                  Margin="0,0,6,0" />
-                        <TextBlock Text="添加头像"
-                                   VerticalAlignment="Center" />
+                    <ComboBox Grid.Column="1"
+                              Tag="未选择：保存时按方案名称新建或覆盖"
+                              ItemsSource="{Binding Profiles}"
+                              SelectedItem="{Binding SelectedProfile, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                              DisplayMemberPath="Name"
+                              ToolTip="选一个已保存的方案载入它的设置（未保存的修改会被替换）" />
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="10,0,0,0">
+                        <Button Style="{StaticResource BaseButton}"
+                                Command="{Binding NewProfileCommand}"
+                                ToolTip="恢复默认值并起一个新名字；点「保存方案」后才会真正新建">
+                            <StackPanel Orientation="Horizontal">
+                                <iconPacks:PackIconLucide Kind="Plus" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,6,0" />
+                                <TextBlock Text="新建方案" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource DangerButton}"
+                                Margin="0"
+                                IsEnabled="{Binding HasSelectedProfile}"
+                                Command="{Binding DeleteProfileCommand}"
+                                ToolTip="{Binding DeleteProfileHint}">
+                            <StackPanel Orientation="Horizontal">
+                                <iconPacks:PackIconLucide Kind="Trash2" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,6,0" />
+                                <TextBlock Text="删除方案" Foreground="{StaticResource DangerBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
                     </StackPanel>
-                </Button>
+
+                    <TextBlock Grid.Row="2"
+                               Text="方案名称"
+                               Style="{StaticResource SecondaryText}"
+                               VerticalAlignment="Center" />
+                    <TextBox Grid.Row="2"
+                             Grid.Column="1"
+                             Style="{StaticResource FluentTextBox}"
+                             Tag="例如：海德玛丽 · 不启用赛季内容"
+                             Text="{Binding ProfileName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Grid.Row="2"
+                               Grid.Column="2"
+                               Text="{Binding SaveTargetText}"
+                               Style="{StaticResource CaptionText}"
+                               TextWrapping="Wrap"
+                               VerticalAlignment="Center"
+                               Margin="10,0,0,0" />
+
+                    <TextBlock Grid.Row="4"
+                               Text="干员头像"
+                               Style="{StaticResource SecondaryText}"
+                               VerticalAlignment="Top"
+                               Margin="0,7,0,0" />
+                    <Grid Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="2">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <ItemsControl ItemsSource="{Binding AvatarPreviews}"
+                                              VerticalAlignment="Center">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <WrapPanel Orientation="Horizontal" />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Width="48"
+                                                    Height="48"
+                                                    Margin="0,0,6,0"
+                                                    CornerRadius="5"
+                                                    Background="#12000000"
+                                                    BorderBrush="{StaticResource ControlBorderBrush}"
+                                                    BorderThickness="1"
+                                                    ToolTip="{Binding Label}">
+                                                <Grid>
+                                                    <Image Source="{Binding Preview}"
+                                                           Stretch="UniformToFill" />
+                                                    <Button Width="17"
+                                                            Height="17"
+                                                            MinWidth="0"
+                                                            Padding="0"
+                                                            Margin="0"
+                                                            HorizontalAlignment="Right"
+                                                            VerticalAlignment="Top"
+                                                            Background="#D8FFFFFF"
+                                                            BorderBrush="{StaticResource ControlBorderBrush}"
+                                                            Style="{StaticResource BaseButton}"
+                                                            Command="{Binding DataContext.RemoveAvatarCommand, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
+                                                            CommandParameter="{Binding}"
+                                                            ToolTip="删除这张头像（立即生效）">
+                                                        <iconPacks:PackIconLucide Kind="X"
+                                                                                  Width="10"
+                                                                                  Height="10" />
+                                                    </Button>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <Border Style="{StaticResource MutedBadgeBorder}">
+                                    <TextBlock Text="{Binding AvatarCountText, StringFormat={}{0} 张}" Style="{StaticResource MutedBadgeText}" />
+                                </Border>
+                            </StackPanel>
+                            <TextBlock Text="刷存档主战员的头像图片，程序用它在画面里认出这名战员。跟着当前方案保存，添加和删除立即生效，最多 5 张。"
+                                       Style="{StaticResource CaptionText}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,6,0,0" />
+                        </StackPanel>
+                        <Button Grid.Column="1"
+                                Style="{StaticResource BaseButton}"
+                                Margin="10,0,0,0"
+                                VerticalAlignment="Top"
+                                IsEnabled="{Binding CanAddAvatar}"
+                                ToolTip="{Binding AddAvatarHint}"
+                                Click="AddAvatarButton_Click">
+                            <StackPanel Orientation="Horizontal">
+                                <iconPacks:PackIconLucide Kind="ImagePlus" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,6,0" />
+                                <TextBlock Text="添加头像" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                </Grid>
+            </Border>
+        </StackPanel>
+
+        <!-- 方案内容：分组卡片直接放在滚动区里，不再外面再套一层卡片。 -->
+        <ScrollViewer Grid.Row="1"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Padding="24,0,14,12">
+            <views:ChaosModeSettingsView DataContext="{Binding Settings}" Margin="0,0,10,0" />
+        </ScrollViewer>
+
+        <!-- 底栏：左边是保存状态（有没有未保存的修改、保存到哪个方案），右边是两个保存按钮。 -->
+        <Border Grid.Row="2" Style="{StaticResource WindowFooterBar}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                    <StackPanel Orientation="Horizontal">
+                        <Ellipse Width="8" Height="8" Margin="0,0,8,0" VerticalAlignment="Center">
+                            <Ellipse.Style>
+                                <Style TargetType="{x:Type Ellipse}">
+                                    <Setter Property="Fill" Value="{StaticResource SuccessBrush}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HasUnsavedChanges}" Value="True">
+                                            <Setter Property="Fill" Value="{StaticResource WarningBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Ellipse.Style>
+                        </Ellipse>
+                        <TextBlock Text="{Binding SaveStateText}"
+                                   FontSize="13"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center" />
+                        <TextBlock Text=" · 右上角 × 关闭窗口不会保存"
+                                   Style="{StaticResource SecondaryText}"
+                                   VerticalAlignment="Center"
+                                   Visibility="{Binding HasUnsavedChanges, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding SaveStatusText}"
+                               TextTrimming="CharacterEllipsis"
+                               ToolTip="{Binding SaveStatusText}"
+                               Margin="16,3,0,0">
+                        <TextBlock.Style>
+                            <Style TargetType="{x:Type TextBlock}" BasedOn="{StaticResource CaptionText}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding SaveStatusText}" Value="">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </StackPanel>
+                <StackPanel Grid.Column="1"
+                            Orientation="Horizontal"
+                            VerticalAlignment="Center">
+                    <Button Style="{StaticResource BaseButton}"
+                            Command="{Binding SaveProfileCommand}"
+                            ToolTip="{Binding SaveTargetText}">
+                        <StackPanel Orientation="Horizontal">
+                            <iconPacks:PackIconLucide Kind="Save" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,7,0" />
+                            <TextBlock Text="保存方案" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button Content="保存并关闭"
+                            Style="{StaticResource PrimaryButton}"
+                            Margin="0"
+                            Click="CloseButton_Click"
+                            ToolTip="和「保存方案」保存到同一个方案，保存成功后关闭窗口；右上角 × 关闭不保存" />
+                </StackPanel>
             </Grid>
-        </StackPanel>
-
-        <Border Grid.Row="2"
-                Style="{StaticResource FluentCard}"
-                Padding="16">
-            <ScrollViewer VerticalScrollBarVisibility="Auto"
-                          HorizontalScrollBarVisibility="Disabled">
-                <views:ChaosModeSettingsView DataContext="{Binding Settings}" />
-            </ScrollViewer>
         </Border>
-
-        <StackPanel Grid.Row="4"
-                    Orientation="Horizontal"
-                    HorizontalAlignment="Right">
-            <Button Content="保存并关闭"
-                    Style="{StaticResource PrimaryButton}"
-                    Margin="0"
-                    Click="CloseButton_Click"
-                    ToolTip="保存当前设置并关闭窗口；标题栏的 X 关闭时不保存" />
-        </StackPanel>
     </Grid>
 </Window>

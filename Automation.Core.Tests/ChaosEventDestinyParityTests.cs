@@ -262,7 +262,7 @@ public sealed class ChaosEventDestinyParityTests
     }
 
     // =====================================================================
-    // h.handle_event_task.2（2/3）：精密加工记忆、宝箱类图标、偏上的选项、刷初始卡牌（刷空档已删除）
+    // h.handle_event_task.2（2/3）：精密加工记忆、宝箱类图标、偏上的选项（刷初始卡牌、刷空档已删除）
     // =====================================================================
 
     [Fact]
@@ -437,69 +437,53 @@ public sealed class ChaosEventDestinyParityTests
     }
 
     [Fact]
-    public async Task UpperOptionIsChosenBeforeInitialRuleBlacklistAndPriority()
+    public async Task UpperOptionIsChosenBeforeBlacklistAndPriority()
     {
         var scene = new EventScene()
             .Option(MiddleX, "复制一张卡牌")
             .Option(LeftX, "获得咒术卡牌", y: 0.90);
         var result = await scene.RunAsync(config: Config(
             ("任务优先级", new[] { "复制" }),
-            ("拉黑任务", new[] { "咒术" }),
-            ("刷初始卡牌", "剑雨")));
+            ("拉黑任务", new[] { "咒术" })));
 
         AssertOptionClicked(result.Input, LeftX, 0.90);
         Assert.Contains(result.Logs, log => log.Contains("检测到Y坐标小于0.925的任务", StringComparison.Ordinal));
     }
 
+    // 「刷初始卡牌」已删除（用户 12/28）：旧方案里还存着这个键时，第一个节点之前不再强制选「传说卡牌」，
+    // 也不会因为找不到它而打开菜单重开（以下两条由原来的刷初始卡牌测试改写）。
     [Fact]
-    public async Task InitialCardRuleSelectsTheLegendaryCardTask()
+    public async Task LegacyInitialCardKeyNoLongerForcesTheLegendaryCardTask()
     {
         var result = await new EventScene()
             .Option(LeftX, "复制一张卡牌")
             .Option(MiddleX, "获得传说卡牌1张")
-            .RunAsync(config: Config(("任务优先级", new[] { "复制" }), ("刷初始卡牌", "  剑雨  ")));
+            .RunAsync(config: Config(("任务优先级", new[] { "复制" }), ("刷初始卡牌", "剑雨")));
 
-        AssertOptionClicked(result.Input, MiddleX);
-        Assert.Contains(result.Logs, log => log.Contains("刷初始卡牌「剑雨」：选择包含“传说卡牌”的事件任务", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public async Task InitialCardRuleAcceptsTraditionalGlyphs()
-    {
-        var result = await new EventScene()
-            .Option(LeftX, "複製一張卡牌")
-            .Option(MiddleX, "獲得傳說卡牌1張")
-            .RunAsync(config: Config(("刷初始卡牌", "剑雨")));
-
-        AssertOptionClicked(result.Input, MiddleX);
+        AssertOptionClicked(result.Input, LeftX);
+        Assert.DoesNotContain(result.Logs, log => log.Contains("刷初始卡牌", StringComparison.Ordinal));
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task InitialRuleWithoutTargetTaskOpensMenuThenEscapes(bool stableMode)
+    public async Task LegacyInitialCardKeyNoLongerOpensTheMenu(bool stableMode)
     {
         var task = new ChaosModeTask();
         var input = new RecordingInputSink();
-        var config = Config(("刷初始卡牌", "剑雨"), ("刷存档主战员", string.Empty));
-        var eventResult = await new EventScene()
+        var result = await new EventScene()
             .Option(LeftX, "复制一张卡牌")
             .Option(MiddleX, "获得信用点")
-            .RunAsync(task, config, input: input, stableMode: stableMode);
+            .RunAsync(
+                task,
+                Config(("任务优先级", new[] { "复制" }), ("刷初始卡牌", "剑雨"), ("刷存档主战员", string.Empty)),
+                input: input,
+                stableMode: stableMode);
 
-        Assert.True(eventResult.Handled);
-        AssertSingleClick(input, 0.959, 0.053);
-        Assert.Contains(eventResult.Logs, log => log.Contains("未找到包含“传说卡牌”的事件任务", StringComparison.Ordinal));
-
-        // 菜单打开后：escape 路由（Python #79）凭逃脱指令点「逃脱」。
-        var menuScene = new EventScene();
-        menuScene.Lines.Add(LineAt("逃脱", 0.952, 0.928, 100));
-        var menuResult = await menuScene.RunAsync(task, config, input: input, stableMode: stableMode);
-
-        Assert.True(menuResult.Handled);
-        Assert.Equal(2, input.Clicks.Count);
-        AssertPoint(input.Clicks[1], 0.952, 0.928);
-        Assert.True(task.RunState.IsEscaped);
+        Assert.True(result.Handled);
+        AssertOptionClicked(input, LeftX);
+        Assert.DoesNotContain(input.Clicks, click => IsNear(click, 0.959, 0.053));
+        Assert.False(task.RunState.IsEscaped);
     }
 
     // 批次 R：「刷空档」按用户决定删除。旧方案里还存着「刷空档 = true」时，第一个节点之前不再
@@ -528,34 +512,6 @@ public sealed class ChaosEventDestinyParityTests
 
         AssertOptionClicked(result.Input, MiddleX);
         Assert.DoesNotContain(result.Input.Clicks, click => IsNear(click, 0.959, 0.053));
-    }
-
-    [Fact]
-    public async Task InitialCardRuleIgnoresTheLegacyEmptyDeckKey()
-    {
-        var result = await new EventScene()
-            .Option(LeftX, "移除2张卡牌")
-            .Option(MiddleX, "获得传说卡牌1张")
-            .RunAsync(config: Config(("刷初始卡牌", "剑雨"), ("刷空档", true)));
-
-        AssertOptionClicked(result.Input, MiddleX);
-        Assert.DoesNotContain(result.Logs, log => log.Contains("不能同时进行", StringComparison.Ordinal));
-    }
-
-    [Theory]
-    [InlineData(1, 0)]
-    [InlineData(0, 1)]
-    public async Task InitialRulesOnlyApplyBeforeTheFirstNode(int nodeCount, int passFinalBossCount)
-    {
-        var task = new ChaosModeTask();
-        task.RunState.NodeCount = nodeCount;
-        task.RunState.PassFinalBossCount = passFinalBossCount;
-        var result = await new EventScene()
-            .Option(LeftX, "复制一张卡牌")
-            .Option(MiddleX, "获得信用点")
-            .RunAsync(task, Config(("任务优先级", new[] { "复制" }), ("刷初始卡牌", "剑雨"), ("刷空档", true)));
-
-        AssertOptionClicked(result.Input, LeftX);
     }
 
     // =====================================================================

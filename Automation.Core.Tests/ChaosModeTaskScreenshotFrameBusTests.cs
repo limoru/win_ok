@@ -11,6 +11,7 @@ using Xunit;
 
 namespace Automation.Core.Tests;
 
+[Trait("Category", TestCategories.Slow)]
 public sealed class ChaosModeTaskScreenshotFrameBusTests
 {
     [Fact]

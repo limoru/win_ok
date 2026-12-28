@@ -16,6 +16,7 @@ namespace Automation.Core.Tests;
 /// 这些测试按真实时间等待，单独放一个不并行的集合，避免整套测试并行时时间判断抖动。
 /// </summary>
 [Collection(nameof(ChaosStableModeTests))]
+[Trait("Category", TestCategories.Slow)]
 public sealed class ChaosStableModeTests
 {
     private const int SettleMs = 200;

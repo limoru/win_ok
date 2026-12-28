@@ -1,7 +1,10 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.IO;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Automation.Core.Configuration;
 using Automation.Core.Frames;
 using Kes.Tasks.Configuration;
 
@@ -13,6 +16,11 @@ public sealed class ChaosModeSettingsWindowViewModel : ObservableObject
     private TaskConfigProfile? _selectedProfile;
     private string _profileName;
     private string _saveStatusText = string.Empty;
+
+    // 「有未保存的修改」：与上次载入 / 保存时的快照比较（只用于提示，不改变保存逻辑）。
+    private IReadOnlyDictionary<string, object>? _baseline;
+    private bool _hasUnsavedChanges;
+    private bool _detached;
 
     public ChaosModeSettingsWindowViewModel(
         ChaosModeSettingsViewModel settings,
@@ -35,6 +43,9 @@ public sealed class ChaosModeSettingsWindowViewModel : ObservableObject
         NewProfileCommand = new RelayCommand(NewProfile);
         RemoveAvatarCommand = new RelayCommand(RemoveAvatar, parameter => parameter is TargetMemberAvatarPreviewViewModel);
         RefreshAvatarPreviews();
+        _baseline = Settings.Snapshot;
+        AttachChangeTracking();
+        RefreshChangeState();
     }
 
     public ChaosModeSettingsViewModel Settings { get; }
@@ -64,8 +75,10 @@ public sealed class ChaosModeSettingsWindowViewModel : ObservableObject
 
             OnPropertyChanged(nameof(HasSelectedProfile));
             OnPropertyChanged(nameof(CanAddAvatar));
+            OnPropertyChanged(nameof(DeleteProfileHint));
             DeleteProfileCommand.RaiseCanExecuteChanged();
             RefreshAvatarPreviews();
+            ResetBaseline();
         }
     }
 
@@ -77,10 +90,112 @@ public sealed class ChaosModeSettingsWindowViewModel : ObservableObject
         "/",
         TaskConfigProfileStore.MaxRuntimeTemplatesPerFeature);
 
+    /// <summary>「添加头像」的 ToolTip：禁用时说明还差什么。</summary>
+    public string AddAvatarHint
+        => !HasSelectedProfile
+            ? "先保存或选择一个方案：头像跟着方案保存。"
+            : string.IsNullOrWhiteSpace(GetTargetMemberName())
+                ? "先在「刷取目标」里填写刷存档主战员。"
+                : $"添加「{GetTargetMemberName()}」的头像图片（最多 {TaskConfigProfileStore.MaxRuntimeTemplatesPerFeature} 张）。";
+
+    public string DeleteProfileHint
+        => SelectedProfile is { } profile
+            ? $"删除方案「{profile.Name}」"
+            : "先在「已保存方案」里选一个方案。";
+
+    /// <summary>与上次载入或保存时相比有没有改动（没选中方案时总是 true：当前设置还不是一个方案）。</summary>
+    public bool HasUnsavedChanges
+    {
+        get => _hasUnsavedChanges;
+        private set => SetProperty(ref _hasUnsavedChanges, value);
+    }
+
+    public string SaveStateText
+        => SelectedProfile is null
+            ? "当前设置还没有保存为方案"
+            : HasUnsavedChanges
+                ? "有未保存的修改"
+                : "没有未保存的修改";
+
+    /// <summary>「保存方案」「保存并关闭」会写到哪个方案（规则同 TaskConfigProfileStore.Save）。</summary>
+    public string SaveTargetText
+        => TaskConfigProfileSaveHint.Describe(
+            SelectedProfile?.Name,
+            ProfileName,
+            Profiles.Select(profile => profile.Name));
+
     public string ProfileName
     {
         get => _profileName;
-        set => SetProperty(ref _profileName, value);
+        set
+        {
+            if (SetProperty(ref _profileName, value))
+            {
+                RefreshChangeState();
+            }
+        }
+    }
+
+    /// <summary>窗口关闭时调用：设置对象比窗口活得久，解除监听。</summary>
+    public void Detach()
+    {
+        if (_detached)
+        {
+            return;
+        }
+
+        _detached = true;
+        foreach (var option in Settings.Groups.SelectMany(group => group.Options))
+        {
+            option.PropertyChanged -= OnOptionChanged;
+            if (option is RoutePriorityConfigOptionViewModel route)
+            {
+                route.Items.CollectionChanged -= OnOptionItemsChanged;
+            }
+        }
+
+        Profiles.CollectionChanged -= OnOptionItemsChanged;
+    }
+
+    private void AttachChangeTracking()
+    {
+        foreach (var option in Settings.Groups.SelectMany(group => group.Options))
+        {
+            option.PropertyChanged += OnOptionChanged;
+            // 路线优先级拖动排序只改集合顺序，不触发属性变化。
+            if (option is RoutePriorityConfigOptionViewModel route)
+            {
+                route.Items.CollectionChanged += OnOptionItemsChanged;
+            }
+        }
+
+        Profiles.CollectionChanged += OnOptionItemsChanged;
+    }
+
+    private void OnOptionChanged(object? sender, PropertyChangedEventArgs e) => RefreshChangeState();
+
+    private void OnOptionItemsChanged(object? sender, NotifyCollectionChangedEventArgs e) => RefreshChangeState();
+
+    private void ResetBaseline()
+    {
+        _baseline = Settings.Snapshot;
+        RefreshChangeState();
+    }
+
+    private void RefreshChangeState()
+    {
+        if (_baseline is null || _detached)
+        {
+            return;
+        }
+
+        HasUnsavedChanges = SelectedProfile is not { } profile
+                            || !string.Equals(profile.Name, ProfileName?.Trim(), StringComparison.Ordinal)
+                            || !TaskConfigSnapshotComparer.AreEquivalent(_baseline, Settings.Snapshot);
+        OnPropertyChanged(nameof(SaveStateText));
+        OnPropertyChanged(nameof(SaveTargetText));
+        OnPropertyChanged(nameof(CanAddAvatar));
+        OnPropertyChanged(nameof(AddAvatarHint));
     }
 
     public string SaveStatusText
@@ -157,7 +272,8 @@ public sealed class ChaosModeSettingsWindowViewModel : ObservableObject
             SelectedProfile = profile;
             ProfileName = profile.Name;
             RefreshAvatarPreviews();
-            SaveStatusText = $"已保存：{profile.Name}";
+            ResetBaseline();
+            SaveStatusText = $"已保存：{profile.Name}（{profile.UpdatedAt:HH:mm:ss}）";
             _onProfileSaved?.Invoke(profile);
             return true;
         }
@@ -215,6 +331,7 @@ public sealed class ChaosModeSettingsWindowViewModel : ObservableObject
         ProfileName = NextNewProfileName();
         SaveStatusText = $"已新建空白方案「{ProfileName}」（默认值）。修改后点击「保存方案」另存为新方案。";
         RefreshAvatarPreviews();
+        ResetBaseline();
     }
 
     private string NextNewProfileName()
@@ -279,6 +396,7 @@ public sealed class ChaosModeSettingsWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(HasNoAvatars));
         OnPropertyChanged(nameof(AvatarCountText));
         OnPropertyChanged(nameof(CanAddAvatar));
+        OnPropertyChanged(nameof(AddAvatarHint));
         RemoveAvatarCommand.RaiseCanExecuteChanged();
     }
 

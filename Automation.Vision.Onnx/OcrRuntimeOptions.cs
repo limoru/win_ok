@@ -7,12 +7,21 @@ namespace Automation.Vision.Onnx;
 internal static class OcrRuntimeOptions
 {
     /// <summary>
-    /// ONNX intra-op thread count. The previous value was clamped to 4 regardless of
-    /// the machine, which left most cores idle during a ~650 ms full-frame OCR.
+    /// ONNX intra-op thread count: half the logical processors (about one thread per physical
+    /// core on SMT machines), between 2 and 4. Override with KES_OCR_THREADS.
+    ///
+    /// Measured on an i5-12500T (6 cores / 12 threads), Release build, full-frame OCR of the
+    /// FrameBus test screenshots (flash-effect-selection / main-member-flash-confirm-inactive /
+    /// remove-card-selection, mean of 2 passes x 3 runs, ms): threads=2 703/279/1110,
+    /// threads=3 726/252/1034, threads=4 701/284/1096, threads=6 882/302/1150,
+    /// threads=8 1170/631/1764, threads=10 (the previous ProcessorCount-2 default)
+    /// 1646/717/2105. More threads than physical cores more than doubled the time (the
+    /// recognizer runs one small model call per text line, which does not scale), so the
+    /// default is capped at 4.
     /// </summary>
     public static int Threads { get; } = ReadInt(
         "KES_OCR_THREADS",
-        Math.Clamp(Environment.ProcessorCount - 2, 2, 12),
+        Math.Clamp(Environment.ProcessorCount / 2, 2, 4),
         1,
         32);
 

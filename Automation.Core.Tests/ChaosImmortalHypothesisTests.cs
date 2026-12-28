@@ -493,6 +493,20 @@ public sealed class ChaosImmortalHypothesisTests
     }
 
     [Fact]
+    public async Task DispatchWithoutConfiguredOptionsPicksOneWithoutResearching()
+    {
+        // 用户改动：「派遣支援选项」为空时直接在三个选项里选一个，不点「重新搜索」（Python 会先刷新）。
+        var task = new ChaosModeTask();
+        var scene = DispatchScene(configured: "", withResearch: true, counts: ["2/2", "2/2", "2/2"]);
+
+        var click = Assert.Single(await RunAsync(task, scene));
+
+        Assert.Contains(DispatchTitleX, x => Math.Abs(click.X - x) <= 0.003);
+        Assert.InRange(click.Y, 0.150, 0.156);
+        Assert.Equal([0, 0, 0], task.RunState.DispatchResearchClicks);
+    }
+
+    [Fact]
     public async Task DispatchSkipsColumnWhoseCountStartsWithZero()
     {
         var scene = DispatchScene(

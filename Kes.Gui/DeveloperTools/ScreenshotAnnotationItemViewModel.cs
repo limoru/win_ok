@@ -4,7 +4,7 @@ using Kes.Gui.ViewModels;
 
 namespace Kes.Gui.DeveloperTools;
 
-/// <summary>One row of the annotation list. Geometry is fixed; name, note and OCR text are editable.</summary>
+/// <summary>One row of the annotation list. Name, note and OCR text are editable; geometry changes by dragging on the image.</summary>
 public sealed class ScreenshotAnnotationItemViewModel : ObservableObject
 {
     private ScreenshotAnnotationItem _item;
@@ -86,6 +86,24 @@ public sealed class ScreenshotAnnotationItemViewModel : ObservableObject
     public string PixelText => ScreenshotAnnotationText.FormatPixels(_item);
 
     public Brush ColorBrush { get; private set; }
+
+    /// <summary>New position or size after dragging on the image. Raises one change notification for all properties.</summary>
+    public void SetGeometry(ScreenshotAnnotationItem moved)
+    {
+        ArgumentNullException.ThrowIfNull(moved);
+        if (moved.Kind != _item.Kind)
+        {
+            throw new ArgumentException("An annotation cannot change between region and point.", nameof(moved));
+        }
+
+        if (moved.Pixels == _item.Pixels && moved.Relative == _item.Relative && moved.OcrText == _item.OcrText)
+        {
+            return;
+        }
+
+        _item = _item with { Relative = moved.Relative, Pixels = moved.Pixels, OcrText = moved.OcrText };
+        OnPropertyChanged(string.Empty);
+    }
 
     public void SetIndex(int index)
     {

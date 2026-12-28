@@ -408,15 +408,21 @@ public sealed partial class ChaosModeTask : ITaskModule
                 return true;
             }
 
+            // ResolveFrameRoutes 与 _frameRouter.ResolveCandidates(page) 结果相同；真实匹配器下先并行预取。
             IReadOnlyList<FrameRoute<ChaosModePage>> observedRoutes =
                 _targetMemberArchiveFlow.IsActive
                     ? []
-                    : _frameRouter.ResolveCandidates(page);
+                    : ResolveFrameRoutes(page);
             ObserveSnowWhiteMemoryLifecycle(page, observedRoutes.Count > 0);
             page.Observation = page.Observation with
             {
                 RouteIds = observedRoutes.Select(route => route.Id).ToArray()
             };
+            RouteObserver?.Invoke(new ChaosRouteTrace(
+                page.FrameSequence,
+                page.Observation.RouteIds,
+                null,
+                LastFeaturePrefetch?.FrameSequence == page.FrameSequence ? LastFeaturePrefetch : null));
             var observedRoute = observedRoutes.FirstOrDefault();
             var observedActionKey = observedRoute is null
                 ? null
@@ -1116,8 +1122,10 @@ public sealed partial class ChaosModeTask : ITaskModule
         return true;
     }
 
-    // Python handle_chaos_reward_settlement (utils_chaos.py:1009)：卡厄思奖励结算页。
-    // 默认不领取奖励时，改由 _finish_only_first_layer 判断是否退出重刷/结束第一层。
+    // Python handle_chaos_reward_settlement (utils_chaos.py:1464)：卡厄思奖励结算页。
+    // 由 _finish_only_first_layer 判断是否退出重刷/结束第一层；已逃脱时交给后面的路由。
+    // 有意差异（用户 12/28 决定）：⚙「领取奖励(只使用验证卡)」开启时点结算页「获得」的分支随该设置删除，
+    // 行为等于 Python 该设置为 False 时（Python 那条「配置为False」日志也一并去掉）。
     private static async ValueTask<bool> HandleChaosRewardSettlementAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
@@ -1129,28 +1137,9 @@ public sealed partial class ChaosModeTask : ITaskModule
         }
 
         page.Context.LogInfo("检测到卡厄思奖励结算页面", "activity");
-
-        if (!page.Context.GetTaskConfig("领取奖励(只使用验证卡)", false))
-        {
-            page.Context.LogInfo("领取奖励(只使用验证卡)配置为False", "activity");
-            return page.State.IsEscaped
-                ? false
-                : await TryFinishOnlyFirstLayerAsync(page, cancellationToken).ConfigureAwait(false);
-        }
-
-        var reward = FindBoxAtPoint(page, 0.851, 0.389);
-        if (reward is null || !ContainsAny(page, reward, "获得"))
-        {
-            page.Context.LogInfo("未检测到获得按钮", "activity");
-            return page.State.IsEscaped
-                ? false
-                : await TryFinishOnlyFirstLayerAsync(page, cancellationToken).ConfigureAwait(false);
-        }
-
-        page.Context.LogInfo("检测到获得按钮，点击获得", "activity");
-        await ClickTextAsync(page, reward, "领取卡厄思奖励", cancellationToken)
-            .ConfigureAwait(false);
-        return true;
+        return page.State.IsEscaped
+            ? false
+            : await TryFinishOnlyFirstLayerAsync(page, cancellationToken).ConfigureAwait(false);
     }
 
     // Python handle_chaos_reward_claim (utils_chaos.py:971)：卡厄思奖励领取页。
@@ -3378,12 +3367,19 @@ public sealed partial class ChaosModeTask : ITaskModule
         public string LastDispatchedActionDescription { get; private set; } = string.Empty;
         public bool LastDispatchedActionExpectsCenterConfirmation { get; private set; }
 
+        /// <summary>分支预测数据采集（ChaosModeTask.Collect.cs）；为 null 时不记录输入。</summary>
+        public BranchCollectSession? Collector { get; init; }
+
+        /// <summary>下一次输入是否预期出现中心确认（采集 action 记录的 expectCenter 用）。</summary>
+        public bool ExpectsCenterConfirmation => _expectsCenterConfirmation;
+
         public void MarkInputDispatched(string description)
         {
             DispatchedInputCount++;
             LastDispatchedActionDescription = description;
             LastDispatchedActionExpectsCenterConfirmation = _expectsCenterConfirmation;
             _expectsCenterConfirmation = false;
+            Collector?.OnInputMarked(this, description);
         }
 
         public void ExpectCenterConfirmationAfterAction(string reason)
@@ -5221,6 +5217,7 @@ public sealed partial class ChaosModeTask : ITaskModule
                     "选择 target 卡牌",
                     cancellationToken)
                 .ConfigureAwait(false);
+            RecordFlashChoice(page, NearestCard(cards, targetPoint), flashPriority, ChaosFlashRecord.TargetSource);
             return true;
         }
 
@@ -5268,6 +5265,8 @@ public sealed partial class ChaosModeTask : ITaskModule
                 $"选择闪光卡牌「{chosenCard.Name}」",
                 cancellationToken)
             .ConfigureAwait(false);
+        // 命中闪光优先级时 source=priority，随机选的 source=random（随机分支里没有任何一张命中）。
+        RecordFlashChoice(page, chosenCard, flashPriority, source: null);
         return true;
     }
     private sealed class RouteNode(

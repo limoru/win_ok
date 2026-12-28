@@ -9,50 +9,15 @@
         MinHeight="480"
         WindowStartupLocation="CenterOwner"
         Background="{StaticResource AppBackgroundBrush}">
-    <Window.Resources>
-        <Style x:Key="RowTextBox" TargetType="{x:Type TextBox}">
-            <Setter Property="MinHeight" Value="34" />
-            <Setter Property="Padding" Value="9,5" />
-            <Setter Property="VerticalContentAlignment" Value="Center" />
-            <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
-            <Setter Property="Background" Value="{StaticResource ControlFillBrush}" />
-            <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}" />
-            <Setter Property="FontSize" Value="12" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="{x:Type TextBox}">
-                        <Border x:Name="InputBorder"
-                                CornerRadius="5"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}">
-                            <ScrollViewer x:Name="PART_ContentHost"
-                                          Margin="{TemplateBinding Padding}"
-                                          VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="InputBorder" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-    </Window.Resources>
-
-    <Grid Margin="22">
+    <!-- 与「编辑列表」「卡厄思模式设置」窗口相同的三段布局。每项：卡名 | − 次数 + | 上移 下移 删除。 -->
+    <Grid Background="{StaticResource AppBackgroundBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="12" />
             <RowDefinition Height="*" />
-            <RowDefinition Height="12" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <StackPanel>
+        <StackPanel Margin="24,18,24,12">
             <TextBlock Text="{Binding DisplayName}"
                        Style="{StaticResource PageTitleText}" />
             <TextBlock Text="{Binding Description}"
@@ -60,55 +25,54 @@
                        Margin="0,4,0,0"
                        TextWrapping="Wrap" />
             <TextBlock Margin="0,6,0,0"
-                       Style="{StaticResource CaptionText}">
-                <Run Text="每项填写卡名和本局最多删除的次数（" />
-                <Run Text="{Binding CountRangeText, Mode=OneWay}" />
-                <Run Text="）；顺序就是优先级。" />
+                       Style="{StaticResource CaptionText}"
+                       TextWrapping="Wrap">
+                <Run Text="每项填写卡名和本局最多删除的次数（" /><Run Text="{Binding CountRangeText, Mode=OneWay}" /><Run Text="）；越靠上优先级越高。" />
             </TextBlock>
         </StackPanel>
 
-        <Border Grid.Row="2"
-                Style="{StaticResource FluentCard}"
-                Padding="14">
+        <Grid Grid.Row="1">
             <ScrollViewer VerticalScrollBarVisibility="Auto"
-                          HorizontalScrollBarVisibility="Disabled">
-                <ItemsControl ItemsSource="{Binding Items}">
+                          HorizontalScrollBarVisibility="Disabled"
+                          Padding="24,0,14,12">
+                <ItemsControl ItemsSource="{Binding Items}" Margin="0,0,10,0">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <Border Padding="10"
-                                    Margin="0,0,0,10"
-                                    Background="#80FFFFFF"
-                                    BorderBrush="{StaticResource CardBorderBrush}"
-                                    BorderThickness="1"
-                                    CornerRadius="7">
+                            <Border Style="{StaticResource FluentCard}"
+                                    Padding="10"
+                                    Margin="0,0,0,8">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBox Style="{StaticResource RowTextBox}"
+                                    <TextBox Style="{StaticResource FluentTextBox}"
+                                             Tag="卡名"
                                              ToolTip="卡名"
                                              Text="{Binding Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                                     <StackPanel Grid.Column="1"
                                                 Orientation="Horizontal"
-                                                Margin="10,0,0,0"
+                                                Margin="12,0,0,0"
                                                 VerticalAlignment="Center">
                                         <Button ToolTip="减少次数"
                                                 Style="{StaticResource SubtleButton}"
+                                                Margin="0"
                                                 Command="{Binding DataContext.DecreaseCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                 CommandParameter="{Binding}">
                                             <iconPacks:PackIconLucide Kind="Minus" Width="14" Height="14" />
                                         </Button>
                                         <TextBox Width="52"
                                                  HorizontalContentAlignment="Center"
-                                                 ToolTip="次数"
+                                                 Padding="4,0"
                                                  Text="{Binding CountText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
                                             <TextBox.Style>
-                                                <Style TargetType="{x:Type TextBox}" BasedOn="{StaticResource RowTextBox}">
+                                                <Style TargetType="{x:Type TextBox}" BasedOn="{StaticResource FluentTextBox}">
+                                                    <Setter Property="ToolTip" Value="次数" />
                                                     <Style.Triggers>
                                                         <DataTrigger Binding="{Binding HasError}" Value="True">
                                                             <Setter Property="BorderBrush" Value="{StaticResource DangerBrush}" />
+                                                            <Setter Property="ToolTip" Value="次数无效，保存时用最后一次有效的次数" />
                                                         </DataTrigger>
                                                     </Style.Triggers>
                                                 </Style>
@@ -116,33 +80,38 @@
                                         </TextBox>
                                         <Button ToolTip="增加次数"
                                                 Style="{StaticResource SubtleButton}"
+                                                Margin="0"
                                                 Command="{Binding DataContext.IncreaseCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                 CommandParameter="{Binding}">
                                             <iconPacks:PackIconLucide Kind="Plus" Width="14" Height="14" />
                                         </Button>
                                         <TextBlock Text="次"
-                                                   Margin="4,0,0,0"
+                                                   Margin="2,0,0,0"
                                                    VerticalAlignment="Center"
-                                                   Style="{StaticResource CaptionText}" />
+                                                   Style="{StaticResource SecondaryText}" />
                                     </StackPanel>
                                     <StackPanel Grid.Column="2"
                                                 Orientation="Horizontal"
-                                                Margin="10,0,0,0"
+                                                Margin="12,0,0,0"
                                                 VerticalAlignment="Center">
-                                        <Button ToolTip="上移"
+                                        <Border Width="1" Height="20" Margin="0,0,8,0" Background="{StaticResource RowSeparatorBrush}" />
+                                        <Button ToolTip="上移（提高优先级）"
                                                 Style="{StaticResource SubtleButton}"
+                                                Margin="0"
                                                 Command="{Binding DataContext.MoveUpCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                 CommandParameter="{Binding}">
                                             <iconPacks:PackIconLucide Kind="ChevronUp" Width="14" Height="14" />
                                         </Button>
-                                        <Button ToolTip="下移"
+                                        <Button ToolTip="下移（降低优先级）"
                                                 Style="{StaticResource SubtleButton}"
+                                                Margin="0"
                                                 Command="{Binding DataContext.MoveDownCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                 CommandParameter="{Binding}">
                                             <iconPacks:PackIconLucide Kind="ChevronDown" Width="14" Height="14" />
                                         </Button>
-                                        <Button ToolTip="删除"
+                                        <Button ToolTip="删除这一项"
                                                 Style="{StaticResource SubtleButton}"
+                                                Margin="0"
                                                 Foreground="{StaticResource DangerBrush}"
                                                 Command="{Binding DataContext.RemoveCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                 CommandParameter="{Binding}">
@@ -155,37 +124,64 @@
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
             </ScrollViewer>
-        </Border>
 
-        <Grid Grid.Row="4">
-            <StackPanel Orientation="Horizontal">
-                <Button Style="{StaticResource BaseButton}"
-                        Command="{Binding AddCommand}">
-                    <StackPanel Orientation="Horizontal">
-                        <iconPacks:PackIconLucide Kind="Plus"
-                                                  Style="{StaticResource IconText}" Width="14" Height="14"
-                                                  Margin="0,0,7,0" />
-                        <TextBlock Text="添加项目" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
-                <TextBlock Style="{StaticResource CaptionText}"
-                           VerticalAlignment="Center"
-                           Margin="6,0,0,0">
-                    <Run Text="共 " />
-                    <Run Text="{Binding ItemCount, Mode=OneWay}" />
-                    <Run Text=" 项" />
-                </TextBlock>
-            </StackPanel>
-            <StackPanel Orientation="Horizontal"
-                        HorizontalAlignment="Right">
-                <Button Content="取消"
-                        Style="{StaticResource BaseButton}"
-                        Click="CancelButton_Click" />
-                <Button Content="保存"
-                        Style="{StaticResource PrimaryButton}"
-                        Margin="0"
-                        Click="SaveButton_Click" />
+            <StackPanel HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        IsHitTestVisible="False">
+                <StackPanel.Style>
+                    <Style TargetType="{x:Type StackPanel}">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding ItemCount}" Value="0">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </StackPanel.Style>
+                <TextBlock Text="列表是空的"
+                           FontSize="14"
+                           FontWeight="SemiBold"
+                           HorizontalAlignment="Center" />
+                <TextBlock Text="点左下角「添加项目」添加卡名和次数。"
+                           Style="{StaticResource SecondaryText}"
+                           HorizontalAlignment="Center"
+                           Margin="0,4,0,0" />
             </StackPanel>
         </Grid>
+
+        <Border Grid.Row="2" Style="{StaticResource WindowFooterBar}">
+            <Grid>
+                <StackPanel Orientation="Horizontal">
+                    <Button Style="{StaticResource BaseButton}"
+                            Command="{Binding AddCommand}">
+                        <StackPanel Orientation="Horizontal">
+                            <iconPacks:PackIconLucide Kind="Plus"
+                                                      Style="{StaticResource IconText}" Width="14" Height="14"
+                                                      Margin="0,0,7,0" />
+                            <TextBlock Text="添加项目" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <TextBlock Style="{StaticResource SecondaryText}"
+                               VerticalAlignment="Center"
+                               Margin="4,0,0,0">
+                        <Run Text="共 " />
+                        <Run Text="{Binding ItemCount, Mode=OneWay}" />
+                        <Run Text=" 项" />
+                    </TextBlock>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal"
+                            HorizontalAlignment="Right">
+                    <Button Content="取消"
+                            Style="{StaticResource BaseButton}"
+                            ToolTip="不保存修改，关闭窗口"
+                            Click="CancelButton_Click" />
+                    <Button Content="保存"
+                            Style="{StaticResource PrimaryButton}"
+                            Margin="0"
+                            ToolTip="把列表写回设置窗口；还要在设置窗口里点「保存方案」才会存进方案"
+                            Click="SaveButton_Click" />
+                </StackPanel>
+            </Grid>
+        </Border>
     </Grid>
 </Window>

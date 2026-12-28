@@ -20,9 +20,6 @@ public sealed partial class ChaosModeTask
         new("灵光", ["灵光", "靈光"])
     ];
 
-    /// <summary>Python 配置「刷初始卡牌」（ChaosMode.py:102，默认空）。</summary>
-    internal const string InitialCardConfigKey = "刷初始卡牌";
-
     private const string TargetMemberInSelectCardFeature = "target_member_in_select_card";
     private const string CardRewardCardsActionKey = "card-reward-cards";
     private const int MaxCardSelectScrolls = 20;
@@ -34,7 +31,6 @@ public sealed partial class ChaosModeTask
     private const int CardRetryMaxGapFrames = 10;
 
     private static readonly RelativeRegion TargetCardRegion = new(0.090, 0.179, 0.927, 0.342);
-    private static readonly RelativePoint EscapeMenuPoint = new(0.960, 0.053);
     private static readonly RelativeRegion CardRewardRefreshRegion = new(0.105, 0.764, 0.903, 0.851);
     private static readonly RelativeRegion CardSkipRegion = new(0.620, 0.883, 0.990, 0.983);
     private static readonly RelativeRegion CardScrollbarRegion = new(0.976, 0.119, 0.988, 0.858);
@@ -50,13 +46,6 @@ public sealed partial class ChaosModeTask
 
     /// <summary>Python 默认滑动距离（_scroll_card_page distance=0.25）。</summary>
     private const double CardScrollSwipeDistance = 0.25;
-
-    private static string GetInitialCardName(ChaosModePage page)
-        => page.Context.GetTaskConfig(InitialCardConfigKey, string.Empty)?.Trim() ?? string.Empty;
-
-    /// <summary>Python node_status.pass_final_boss_count = 0 且 node_count = 0：本局还在第一个节点之前。</summary>
-    private static bool IsInitialNode(ChaosModePage page)
-        => page.State.PassFinalBossCount == 0 && page.State.NodeCount == 0;
 
     /// <summary>
     /// Python find_target_card (utils.py:474)：在 (0.090, 0.179)-(0.927, 0.342) 找「target」，

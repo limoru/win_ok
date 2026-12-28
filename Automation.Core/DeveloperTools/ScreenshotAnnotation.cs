@@ -239,6 +239,54 @@ public static class ScreenshotAnnotationGeometry
             ocrText);
     }
 
+    /// <summary>Width and height of the box around a point annotation at 1600 px frame width.</summary>
+    public const int PointAreaWidth = 400;
+
+    public const int PointAreaHeight = 120;
+
+    /// <summary>
+    /// Pixel area that 「截图」 and 「识别标注区域文字」 use for an annotation: a region is its own rectangle;
+    /// a point gets a <see cref="PointAreaWidth"/>x<see cref="PointAreaHeight"/> box centred on it (scaled by
+    /// frame width / 1600 for wider frames), shifted to stay inside the frame so it keeps its size near the edges.
+    /// </summary>
+    public static AnnotationPixelRect CaptureArea(ScreenshotAnnotationItem item, int frameWidth, int frameHeight)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        RequireFrame(frameWidth, frameHeight);
+        if (!item.IsPoint)
+        {
+            return ClampRegionPixels(item.Pixels.X, item.Pixels.Y, item.Pixels.Width, item.Pixels.Height, frameWidth, frameHeight);
+        }
+
+        var scale = Math.Max(1, frameWidth / 1600d);
+        var width = Math.Min(frameWidth, (int)(PointAreaWidth * scale));
+        var height = Math.Min(frameHeight, (int)(PointAreaHeight * scale));
+        var point = ClampPointPixels(item.Pixels.X, item.Pixels.Y, frameWidth, frameHeight);
+        var left = Math.Clamp(point.X - (int)(PointAreaWidth / 2 * scale), 0, frameWidth - width);
+        var top = Math.Clamp(point.Y - (int)(PointAreaHeight / 2 * scale), 0, frameHeight - height);
+        return new AnnotationPixelRect(left, top, width, height);
+    }
+
+    /// <summary>The same annotation at a new pixel position; relative coordinates follow, stale OCR text is dropped.</summary>
+    public static ScreenshotAnnotationItem WithPixels(
+        ScreenshotAnnotationItem item,
+        AnnotationPixelRect pixels,
+        int frameWidth,
+        int frameHeight)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        var moved = item.IsPoint
+            ? CreatePoint(item.Index, item.Label, item.Note, pixels.X, pixels.Y, frameWidth, frameHeight)
+            : CreateRegion(item.Index, item.Label, item.Note, pixels, frameWidth, frameHeight);
+        if (moved.Pixels == item.Pixels)
+        {
+            return item;
+        }
+
+        // Label and note are kept as typed (CreateRegion/CreatePoint would trim them).
+        return item with { Relative = moved.Relative, Pixels = moved.Pixels, OcrText = null };
+    }
+
     private static double Clamp01(double value)
         => double.IsNaN(value) ? 0 : Math.Clamp(value, 0, 1);
 
@@ -371,6 +419,9 @@ public static class ScreenshotAnnotationPaths
     public const string SnapshotJsonFileName = "annotations.user.json";
     public const string SnapshotAnnotatedFileName = "annotated.user.png";
     public const string SnapshotMetadataFileName = "metadata.json";
+    public const string TemplatesDirectoryName = "templates";
+    public const string TemplateFileExtension = ".png";
+    public const string DefaultTemplateLabel = "截图";
     private const int MaxLabelLength = 40;
 
     public static string DiagnosticsDirectory(string baseDirectory)
@@ -378,6 +429,36 @@ public static class ScreenshotAnnotationPaths
 
     public static string DefaultAnnotationsRoot(string baseDirectory)
         => Path.Combine(DiagnosticsDirectory(baseDirectory), AnnotationsDirectoryName);
+
+    /// <summary>Where 「截图」 saves cropped PNGs and where 「找图」 looks for 「最近截图」.</summary>
+    public static string DefaultTemplatesRoot(string baseDirectory)
+        => Path.Combine(DiagnosticsDirectory(baseDirectory), TemplatesDirectoryName);
+
+    /// <summary>
+    /// <c>&lt;标注名称&gt;-yyyyMMdd-HHmmss.png</c>; the name is sanitised like folder names (invalid characters,
+    /// spaces and dots become <c>-</c>, at most 40 characters) and falls back to 「截图」 when empty.
+    /// </summary>
+    public static string CreateTemplateFileName(DateTime localTime, string? label)
+    {
+        var stamp = localTime.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+        var name = SanitizeFolderPart(label);
+        return $"{(name.Length == 0 ? DefaultTemplateLabel : name)}-{stamp}{TemplateFileExtension}";
+    }
+
+    /// <summary>Returns <paramref name="directory"/>\<paramref name="fileName"/>, adding -2, -3… before the extension if it exists.</summary>
+    public static string UniqueFilePath(string directory, string fileName)
+    {
+        var candidate = Path.Combine(directory, fileName);
+        var stem = Path.GetFileNameWithoutExtension(fileName);
+        var extension = Path.GetExtension(fileName);
+        var suffix = 2;
+        while (File.Exists(candidate) || Directory.Exists(candidate))
+        {
+            candidate = Path.Combine(directory, $"{stem}-{suffix++}{extension}");
+        }
+
+        return candidate;
+    }
 
     /// <summary>Suggested place for decision snapshots (the snapshot service itself takes its directory from the caller).</summary>
     public static string DefaultDecisionSnapshotsRoot(string baseDirectory)

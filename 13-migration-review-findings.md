@@ -91,7 +91,7 @@
 以下是台账中已标注"暂缓/待迁移"的功能缺口，列出仅为完整性备查，不是新问题：
 
 - 刻印模式整体未迁移（刷装备刻印、装备刻印优先级）。
-- 刷初始卡牌 / 刷空档的 ESC 兜底分支（事件处理器）。（批次 R：「刷空档」已按用户决定删除，只剩刷初始卡牌分支。）
+- 刷初始卡牌 / 刷空档的 ESC 兜底分支（事件处理器）。（已不再是缺口：「刷空档」在批次 R、「刷初始卡牌」在 12/28 都按用户决定删除，这条分支随之删除。）
 - `treasure`（宝库）特征优先点击分支（事件处理器）。
 - 结算流程中 `engraving_log.end_run(...)` 对应的刻印日志记录（`ChaosModeTask.cs:1364` TODO）。
 - 复制卡牌优先级分支（`handle_copy_card_choice`）等台账中列为"待迁移"的 18 个入口。
@@ -144,7 +144,7 @@
 2. **消费者线程卡死看门狗已补失败注入测试。** `FrameDispatchBusTests.TimedOutConsumerIsReplacedForLaterFrames` 模拟消费者挂起，验证超时后下一帧仍可恢复处理。
 3. **`_lastSequence` 并发推进已补测试。** `AdvanceSequenceNeverRegressesUnderConcurrentWriters` 验证多线程写入后序号保持最大值。
 4. **商店/三选一混合来源已有独立计数测试。** `ThreeChoiceAndShopRemovalKeepIndependentCounters` 覆盖两类计数互不影响。
-5. **“首层刷特定闪光”已补链路测试。** `ChaosRewardSettlementExitsWhenSpecificFlashMissing` 验证配置开启、未命中闪光时优先退出重刷；奖励开启时的结算页点击也有 `ChaosRewardSettlementClicksClaimWhenValidationRewardEnabled` 覆盖。
+5. **“首层刷特定闪光”已补链路测试。** `ChaosRewardSettlementExitsWhenSpecificFlashMissing` 验证配置开启、未命中闪光时优先退出重刷；「领取奖励(只使用验证卡)」已按用户决定删除（12/28），结算页不再点「获得」，`ChaosRewardSettlementIgnoresLegacyValidationRewardKey` 验证旧方案里存着这个键也不点。
 
 ## 6. 新增功能：事项截图归档（2026-10-14 实施）
 

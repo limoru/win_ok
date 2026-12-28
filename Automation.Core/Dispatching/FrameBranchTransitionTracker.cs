@@ -310,12 +310,20 @@ public sealed class FrameBranchTransitionTracker
         => CreateAggregationKey(action.ConsumerId, action.ActionKey, action.Action);
 
     private static string CreateAggregationKey(string consumerId, string actionKey, string action)
+        => string.Join('|', consumerId.Trim(), actionKey.Trim(), NormalizeAction(action));
+
+    /// <summary>
+    /// 动作描述归一化（聚合键里的动作部分）：引号里的动态文字换成 <c>&lt;value&gt;</c>，
+    /// 数字换成 <c>#</c>，连续空白压成一个空格。例如「选择命运「第一项」」和「选择命运「第二项」」
+    /// 都得到「选择命运&lt;value&gt;」。分支预测数据采集（collect 记录的 action 字段）用同一规则。
+    /// </summary>
+    public static string NormalizeAction(string? action)
     {
-        var normalizedAction = action.Trim();
+        var normalizedAction = (action ?? string.Empty).Trim();
         normalizedAction = Regex.Replace(normalizedAction, @"「[^」]*」|“[^”]*”|""[^""]*""", "<value>");
         normalizedAction = Regex.Replace(normalizedAction, @"\d+", "#");
         normalizedAction = Regex.Replace(normalizedAction, @"\s+", " ").Trim();
-        return string.Join('|', consumerId.Trim(), actionKey.Trim(), normalizedAction);
+        return normalizedAction;
     }
 
     private sealed record PendingAction(FrameBranchAction Action);

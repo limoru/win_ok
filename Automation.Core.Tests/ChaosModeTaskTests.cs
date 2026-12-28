@@ -248,7 +248,6 @@ public sealed class ChaosModeTaskTests
             input,
             new Dictionary<string, object>
             {
-                ["领取奖励(只使用验证卡)"] = false,
                 ["首层刷特定闪光"] = true,
                 ["只打第一层"] = true
             });
@@ -265,9 +264,13 @@ public sealed class ChaosModeTaskTests
         Assert.InRange(click.Y, 0.045, 0.057);
     }
 
-    [Fact]
-    public async Task ChaosRewardSettlementClicksClaimWhenValidationRewardEnabled()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChaosRewardSettlementIgnoresLegacyValidationRewardKey(bool legacyValue)
     {
+        // 「领取奖励(只使用验证卡)」已删除（用户 12/28）：旧方案里存着 true 也和默认 false 一样，
+        // 不点结算页「获得」，未通关第一层时交给后面的路由。
         var frame = CreateFrame();
         var result = new OcrFrameResult(
             "结算 获得",
@@ -277,22 +280,26 @@ public sealed class ChaosModeTaskTests
                 new OcrTextLine("获得", 0.99, new OcrTextRegion(1340, 335, 80, 40))
             ]);
         var input = new RecordingInputSink();
+        var logSink = new RecordingLogSink();
         var context = CreateContext(
             frame,
             result,
             input,
             new Dictionary<string, object>
             {
-                ["领取奖励(只使用验证卡)"] = true
-            });
+                ["领取奖励(只使用验证卡)"] = legacyValue
+            },
+            logSink: logSink);
         var task = new ChaosModeTask();
 
-        var handled = await task.RunOnceAsync(context, CancellationToken.None);
+        await task.RunOnceAsync(context, CancellationToken.None);
 
-        Assert.True(handled);
-        var click = Assert.Single(input.Clicks);
-        Assert.InRange(click.X, 0.860, 0.870);
-        Assert.InRange(click.Y, 0.388, 0.400);
+        Assert.Contains(logSink.Messages, message => message.Contains("检测到卡厄思奖励结算页面", StringComparison.Ordinal));
+        Assert.DoesNotContain(logSink.Messages, message => message.Contains("点击获得", StringComparison.Ordinal));
+        Assert.DoesNotContain(logSink.Messages, message => message.Contains("领取奖励(只使用验证卡)", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            input.Clicks,
+            click => click.X is >= 0.840 and <= 0.890 && click.Y is >= 0.370 and <= 0.420);
     }
 
     [Fact]

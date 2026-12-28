@@ -372,8 +372,10 @@ public sealed partial class ChaosModeTask
             return false;
         }
 
+        // ⚙「存档保留条件」：装备满足 / 卡牌满足时不看存档价值（见 ChaosModeTask.ArchiveRetention.cs）。
+        var retentionMode = ArchiveRetentionMode(page);
         var retainThreshold = page.Context.GetTaskConfig(RetainArchiveConfigKey, 62000);
-        if (retainThreshold <= 0)
+        if (retentionMode == ChaosArchiveRetentionMode.ArchiveValue && retainThreshold <= 0)
         {
             LogPerScreen(page, "data-collected", "保留大于多少TB的存档设置为0，保留全部存档");
             return false;
@@ -392,6 +394,12 @@ public sealed partial class ChaosModeTask
         {
             // 刚点过垃圾桶，等确认弹窗出现，避免同一个存档被连点。
             return true;
+        }
+
+        if (retentionMode != ChaosArchiveRetentionMode.ArchiveValue)
+        {
+            return await HandleDataCollectedByRunResultAsync(page, retentionMode, now, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         foreach (var (featureName, region) in DeleteArchiveFeatures)

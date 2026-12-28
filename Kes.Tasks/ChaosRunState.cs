@@ -445,8 +445,11 @@ public sealed partial class ChaosRunState
         var keepMemoryEscapeCommandDispatched = MemoryEscapeCommandDispatched;
 
         var keepSpecialMarkerClickedAt = SpecialMarkerClickedAt;
+        // 闪光记录和装备记录一样跨层保留（⚙「存档保留条件」按整局判断）。
+        var keepArchiveTracking = CaptureArchiveTracking();
         ResetAll();
         SpecialMarkerClickedAt = keepSpecialMarkerClickedAt;
+        RestoreArchiveTracking(keepArchiveTracking);
 
         RestoreLayerPersistentProgress(keepProgress);
         // C# 专有的取帧标记：重置往往紧跟在点击之后（结算），点击刚要求下一帧重新识别，不能清掉。
@@ -510,9 +513,12 @@ public sealed partial class ChaosRunState
         var keepSaveTargetMember = SaveTargetMember;
         var keepForceRecognitionRefresh = ForceRecognitionRefresh;
         var keepSpecialMarkerClickedAt = SpecialMarkerClickedAt;
+        // ⚙「存档保留条件」：「探险结果」可能先于「存储数据收集完成」重置单局状态，先把这一局的装备/闪光存成快照。
+        var finishedRun = SnapshotFinishedRunBeforeMissionReset();
 
         ResetAll();
 
+        CompleteMissionResetArchiveTracking(finishedRun);
         TotalRounds = keepTotalRounds;
         SuccessRounds = keepSuccessRounds;
         SaveTargetMember = keepSaveTargetMember;
@@ -612,6 +618,8 @@ public sealed partial class ChaosRunState
         ResetEngravingState();
         ResetCardFlowState();
         ResetImmortalHypothesisState();
+        // ⚙「存档保留条件」的闪光记录与上一局快照（ChaosRunState.Archive.cs）；ResetLayer / ResetMission 按需保留。
+        ResetArchiveTracking();
     }
 }
 

@@ -43,17 +43,13 @@ public sealed partial class ChaosModeTask
     private static readonly string[] PrecisionMemoryLeaveKeywords = ["就此离开", "离开", "事件结束"];
     private static readonly string[] PrecisionMemorySculptKeywords = ["雕琢记忆", "记忆雕琢", "精密加工"];
 
-    // Python utils.py:4237-4258：本局第一个节点之前的初始任务（「刷空档」的「移除2张」分支已按用户决定删除）。
-    private const string InitialCardEventKeyword = "传说卡牌";
-
     // 「离开」「跳过」等已在 ChaosModeTask.cs 的中心 switch 里；
     // 「雕琢记忆」「记忆雕琢」「精密加工」由批次 E 登记（ChaosModeTask.SnowMemory.cs），这里不重复登记。
     [ChaosGameText]
     private static readonly GameTextEntry[] EventTaskGameTexts =
     [
         new("就此离开", ["就此离开", "就此離開"]),
-        new("事件结束", ["事件结束", "事件結束"]),
-        new("传说卡牌", ["传说卡牌", "傳說卡牌"])
+        new("事件结束", ["事件结束", "事件結束"])
     ];
 
     // Python handle_event_task (utils.py:4065)：普通事件任务页面。
@@ -240,7 +236,7 @@ public sealed partial class ChaosModeTask
                                    && selectable.Any(option => IsRemovalEventOption(option.Description))
                                    && selectable.Any(option => !IsRemovalEventOption(option.Description));
 
-        // Python utils.py:4226-4235：排在刷初始卡牌、拉黑和优先级前面。
+        // Python utils.py:4226-4235：排在拉黑和优先级前面。
         var upperOption = selectable
             .Where(option => !demoteRemovalOptions || !IsRemovalEventOption(option.Description))
             .FirstOrDefault(option => option.CenterY < 0.925);
@@ -253,14 +249,9 @@ public sealed partial class ChaosModeTask
             return true;
         }
 
-        // Python utils.py:4237-4258：刷初始卡牌，只在本局第一个节点之前生效。
-        var initialNodeRule = ResolveInitialNodeEventRule(page);
-        if (initialNodeRule is { } rule)
-        {
-            await HandleInitialNodeEventAsync(page, selectable, rule.Keyword, rule.Purpose, cancellationToken)
-                .ConfigureAwait(false);
-            return true;
-        }
+        // 有意差异（用户决定）：Python utils.py:4237-4258 的开局规则（第一个节点之前，⚙「刷初始卡牌」找
+        // 「传说卡牌」、⚙「刷空档」找「移除2张」，找不到就开菜单重开）随这两个设置一起删除，
+        // 行为等于 Python 两个设置都取默认值时。
 
         // C# 专有配置（Python 已删除）：命中即选，排在拉黑和装备/任务优先级之前。默认留空，留空时与 Python 一致。
         var chosen = FindByPriority(
@@ -477,61 +468,6 @@ public sealed partial class ChaosModeTask
                BuildEventOptionKey(option.Description),
                page.State.PendingEventOptionKey,
                StringComparison.Ordinal);
-
-    /// <summary>
-    /// Python utils.py:4237-4258。第一个节点之前（pass_final_boss_count = 0 且 node_count = 0）：
-    /// ⚙「刷初始卡牌」非空 → 找「传说卡牌」。
-    /// 有意差异（用户决定）：Python 的「刷空档」→ 找「移除2张」分支随「刷空档」功能删除。
-    /// </summary>
-    private static (string Keyword, string Purpose)? ResolveInitialNodeEventRule(ChaosModePage page)
-    {
-        var isInitialNode = page.State.PassFinalBossCount == 0 && page.State.NodeCount == 0;
-        if (!isInitialNode)
-        {
-            return null;
-        }
-
-        var initialCardName = (page.Context.GetTaskConfig("刷初始卡牌", string.Empty) ?? string.Empty).Trim();
-        return initialCardName.Length > 0
-            ? (InitialCardEventKeyword, $"刷初始卡牌「{initialCardName}」")
-            : null;
-    }
-
-    /// <summary>
-    /// Python handle_initial_node_task (utils.py:4186-4202)：选第一个描述包含目标文字的选项；
-    /// 找不到就点右上角菜单退出重开（菜单里的「逃脱」由 escape 路由凭逃脱指令点击）。
-    /// </summary>
-    private static async ValueTask HandleInitialNodeEventAsync(
-        ChaosModePage page,
-        IReadOnlyList<EventOption> options,
-        string keyword,
-        string purpose,
-        CancellationToken cancellationToken)
-    {
-        var forms = GameText(page, keyword);
-        var matched = options.FirstOrDefault(option =>
-            forms.Any(form => option.Description.Contains(form, StringComparison.Ordinal)));
-        if (matched is not null)
-        {
-            page.Context.LogInfo($"{purpose}：选择包含“{keyword}”的事件任务。", "activity");
-            await ClickAndRememberEventOptionAsync(page, matched, cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
-        page.Context.LogInfo($"{purpose}：未找到包含“{keyword}”的事件任务，点击右上角菜单重新开始。", "activity");
-        await RequestEventMenuEscapeAsync(page, $"{purpose}未找到「{keyword}」", cancellationToken)
-            .ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// 点右上角菜单并下发逃脱指令：C# 的 escape 路由（Python #79 handle_escape）没有指令时只会点「取消」。
-    /// 统一走装备批次的 <see cref="RequestMenuEscapeAsync"/>。
-    /// </summary>
-    private static ValueTask RequestEventMenuEscapeAsync(
-        ChaosModePage page,
-        string reason,
-        CancellationToken cancellationToken)
-        => RequestMenuEscapeAsync(page, reason, cancellationToken);
 
     /// <summary>
     /// Python utils.py:4261-4278：去掉描述以任一拉黑词为子序列的选项，逐个记日志；全部被拉黑时兜底用原列表。

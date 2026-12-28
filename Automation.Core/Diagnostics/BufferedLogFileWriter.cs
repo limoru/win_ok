@@ -48,7 +48,36 @@ public sealed class BufferedLogFileWriter : IAsyncDisposable
             throw new ArgumentException("Log file name must not contain a directory.", nameof(fileName));
         }
 
-        return _queue.Writer.TryWrite(new LogFileEntry(Path.Combine(_directory, fileName), line));
+        return _queue.Writer.TryWrite(new LogFileEntry(Path.Combine(_directory, fileName), line, false));
+    }
+
+    /// <summary>
+    /// Appends a line to <c>&lt;directory&gt;\&lt;subdirectory&gt;\&lt;fileName&gt;</c>; the subdirectory is
+    /// created on first write. Both names must be single path segments (no separators, no "..").
+    /// </summary>
+    public bool TryEnqueueInSubdirectory(string subdirectory, string fileName, string line)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(subdirectory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+        if (Volatile.Read(ref _completed) != 0 || string.IsNullOrWhiteSpace(line))
+        {
+            return false;
+        }
+
+        if (!IsSinglePathSegment(subdirectory))
+        {
+            throw new ArgumentException("Log subdirectory must be a single directory name.", nameof(subdirectory));
+        }
+
+        if (!IsSinglePathSegment(fileName))
+        {
+            throw new ArgumentException("Log file name must not contain a directory.", nameof(fileName));
+        }
+
+        return _queue.Writer.TryWrite(new LogFileEntry(
+            Path.Combine(_directory, subdirectory, fileName),
+            line,
+            true));
     }
 
     public async ValueTask DisposeAsync()
@@ -61,6 +90,11 @@ public sealed class BufferedLogFileWriter : IAsyncDisposable
         _queue.Writer.TryComplete();
         await _writerTask.ConfigureAwait(false);
     }
+
+    private static bool IsSinglePathSegment(string name)
+        => string.Equals(Path.GetFileName(name), name, StringComparison.Ordinal)
+           && name is not ("." or "..")
+           && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
 
     private async Task WriteLoopAsync()
     {
@@ -92,6 +126,11 @@ public sealed class BufferedLogFileWriter : IAsyncDisposable
         {
             try
             {
+                if (group.First().InSubdirectory)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(group.Key)!);
+                }
+
                 await File.AppendAllLinesAsync(
                         group.Key,
                         group.Select(entry => entry.Line),
@@ -105,5 +144,5 @@ public sealed class BufferedLogFileWriter : IAsyncDisposable
         }
     }
 
-    private sealed record LogFileEntry(string Path, string Line);
+    private sealed record LogFileEntry(string Path, string Line, bool InSubdirectory);
 }

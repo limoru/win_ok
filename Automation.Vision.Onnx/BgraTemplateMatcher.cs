@@ -128,14 +128,25 @@ public static class BgraTemplateMatcher
         double scale,
         double threshold)
     {
+        // Most searches find nothing: one native max over the score map decides that without
+        // copying it or visiting every score.
+        if (!MayReachThreshold(result, threshold))
+        {
+            return [];
+        }
+
         var candidates = new List<TemplateMatchResult>();
         var rows = result.Rows;
         var columns = result.Cols;
+        // One copy of the score map instead of one native At() call per score; same values, same
+        // scan order, so the candidate list (and its truncation below) is unchanged.
+        var scores = ReadScores(result);
         for (var y = 0; y < rows; y++)
         {
+            var rowOffset = y * columns;
             for (var x = 0; x < columns; x++)
             {
-                var score = result.At<float>(y, x);
+                var score = scores[rowOffset + x];
                 if (float.IsNaN(score) || float.IsInfinity(score) || score < threshold)
                 {
                     continue;
@@ -233,23 +244,40 @@ public static class BgraTemplateMatcher
         return SuppressOverlaps(candidates, Math.Clamp(options.MaximumResults, 1, 100));
     }
 
-    /// <summary>White = bright and almost colourless; everything else becomes black.</summary>
+    /// <summary>
+    /// White = bright and almost colourless (min(B,G,R) &gt; 185 and max - min &lt; 50) becomes 255;
+    /// everything else becomes 0. Computed with whole-image OpenCV operations instead of a managed
+    /// per-pixel loop; on 8-bit channels the two thresholds are exact (x &gt; 185, x &lt;= 49).
+    /// </summary>
     private static Mat CreateWhiteGlyphMat(BgraFrame frame)
     {
-        var pixels = frame.Pixels;
-        var gray = new byte[frame.Width * frame.Height];
-        for (var index = 0; index < gray.Length; index++)
+        using var bgra = WrapPixels(frame);
+        var channels = Cv2.Split(bgra);
+        try
         {
-            var offset = index * 4;
-            int blue = pixels[offset];
-            int green = pixels[offset + 1];
-            int red = pixels[offset + 2];
-            var minimum = Math.Min(blue, Math.Min(green, red));
-            var maximum = Math.Max(blue, Math.Max(green, red));
-            gray[index] = minimum > 185 && maximum - minimum < 50 ? (byte)255 : (byte)0;
+            using var minimum = new Mat();
+            using var maximum = new Mat();
+            Cv2.Min(channels[0], channels[1], minimum);
+            Cv2.Min(minimum, channels[2], minimum);
+            Cv2.Max(channels[0], channels[1], maximum);
+            Cv2.Max(maximum, channels[2], maximum);
+            using var spread = new Mat();
+            Cv2.Subtract(maximum, minimum, spread);
+            using var bright = new Mat();
+            Cv2.Threshold(minimum, bright, 185, 255, ThresholdTypes.Binary);
+            using var neutral = new Mat();
+            Cv2.Threshold(spread, neutral, 49, 255, ThresholdTypes.BinaryInv);
+            var mask = new Mat();
+            Cv2.BitwiseAnd(bright, neutral, mask);
+            return mask;
         }
-
-        return Mat.FromPixelData(frame.Height, frame.Width, MatType.CV_8UC1, gray);
+        finally
+        {
+            foreach (var channel in channels)
+            {
+                channel.Dispose();
+            }
+        }
     }
 
     private static double WhiteGlyphRatio(Mat binarySource, TemplateMatchResult candidate)
@@ -351,6 +379,11 @@ public static class BgraTemplateMatcher
         double threshold,
         int limit)
     {
+        if (!MayReachThreshold(result, threshold))
+        {
+            return [];
+        }
+
         var peaks = new List<(double Score, int X, int Y)>();
         var rows = result.Rows;
         var columns = result.Cols;
@@ -411,8 +444,25 @@ public static class BgraTemplateMatcher
         return true;
     }
 
+    /// <summary>
+    /// False only when no score in the map can pass <c>score &gt;= threshold</c> (NaN and infinite
+    /// scores never pass). The maximum from MinMaxLoc is exact on a map of finite values; a map
+    /// that holds NaN or infinity is always scanned in full, because the vectorised max of some
+    /// OpenCV builds can drop a value next to a NaN.
+    /// </summary>
+    internal static bool MayReachThreshold(Mat scores, double threshold)
+    {
+        Cv2.MinMaxLoc(scores, out _, out double maximum);
+        if (double.IsNaN(maximum) || maximum >= threshold)
+        {
+            return true;
+        }
+
+        return !Cv2.CheckRange(scores, quiet: true);
+    }
+
     /// <summary>Copies a single-channel CV_32F MatchTemplate result into a row-major array.</summary>
-    private static float[] ReadScores(Mat result)
+    internal static float[] ReadScores(Mat result)
     {
         var rows = result.Rows;
         var columns = result.Cols;
@@ -561,17 +611,27 @@ public static class BgraTemplateMatcher
         => (second?.Score ?? double.NegativeInfinity)
             .CompareTo(first?.Score ?? double.NegativeInfinity);
 
+    /// <summary>
+    /// BGR copy of the frame. The BGRA pixels are read in place (pinned) instead of being copied
+    /// into a native buffer first; the conversion writes a new Mat, so the frame is never modified.
+    /// </summary>
     private static Mat CreateMat(BgraFrame frame)
     {
-        var mat = new Mat(frame.Height, frame.Width, MatType.CV_8UC4);
-        try
+        using var bgra = WrapPixels(frame);
+        return bgra.CvtColor(ColorConversionCodes.BGRA2BGR);
+    }
+
+    /// <summary>
+    /// A CV_8UC4 header over the frame's managed pixel array (pinned until disposed). Read-only
+    /// use only: callers convert or split it into new Mats.
+    /// </summary>
+    private static Mat WrapPixels(BgraFrame frame)
+    {
+        if (frame.Pixels.Length < checked(frame.Width * frame.Height * 4))
         {
-            Marshal.Copy(frame.Pixels, 0, mat.Data, frame.Pixels.Length);
-            return mat.CvtColor(ColorConversionCodes.BGRA2BGR);
+            throw new ArgumentException("BGRA frame pixel buffer is smaller than its size.", nameof(frame));
         }
-        finally
-        {
-            mat.Dispose();
-        }
+
+        return Mat.FromPixelData(frame.Height, frame.Width, MatType.CV_8UC4, frame.Pixels);
     }
 }

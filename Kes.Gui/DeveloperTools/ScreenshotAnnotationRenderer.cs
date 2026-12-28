@@ -63,13 +63,18 @@ public static class ScreenshotAnnotationRenderer
         return brush;
     }
 
+    /// <param name="displayScale">
+    /// Extra factor for line widths and label sizes of the on-screen overlay: the preview passes 1 / zoom
+    /// (clamped) so labels keep their on-screen size when the image is zoomed out. annotated.png always uses 1.
+    /// </param>
     public static DrawingImage CreateAnnotationOverlay(
         IReadOnlyList<ScreenshotAnnotationItem> items,
         int width,
         int height,
         int? highlightIndex,
-        double pixelsPerDip)
-        => CreateOverlay(width, height, drawing => DrawAnnotations(drawing, items, width, height, highlightIndex, pixelsPerDip));
+        double pixelsPerDip,
+        double displayScale = 1)
+        => CreateOverlay(width, height, drawing => DrawAnnotations(drawing, items, width, height, highlightIndex, pixelsPerDip, displayScale));
 
     public static DrawingImage CreateSnapshotOverlay(
         DecisionSnapshotView snapshot,
@@ -77,17 +82,18 @@ public static class ScreenshotAnnotationRenderer
         bool showOcrLines,
         int width,
         int height,
-        double pixelsPerDip)
+        double pixelsPerDip,
+        double displayScale = 1)
         => CreateOverlay(width, height, drawing =>
         {
             if (showOcrLines)
             {
-                DrawOcrLines(drawing, snapshot.OcrLines, width, pixelsPerDip);
+                DrawOcrLines(drawing, snapshot.OcrLines, width, pixelsPerDip, displayScale);
             }
 
             if (showRegions)
             {
-                DrawSnapshotRegions(drawing, snapshot.Regions, width, height, pixelsPerDip);
+                DrawSnapshotRegions(drawing, snapshot.Regions, width, height, pixelsPerDip, displayScale);
             }
         });
 
@@ -103,7 +109,7 @@ public static class ScreenshotAnnotationRenderer
         {
             drawing.DrawImage(source, new Rect(0, 0, width, height));
             drawing.PushClip(new RectangleGeometry(new Rect(0, 0, width, height)));
-            DrawAnnotations(drawing, document.Annotations, width, height, null, 1.0);
+            DrawAnnotations(drawing, document.Annotations, width, height, null, 1.0, 1.0);
             drawing.Pop();
         }
 
@@ -172,8 +178,8 @@ public static class ScreenshotAnnotationRenderer
         return image;
     }
 
-    private static double ScaleFor(int width)
-        => Math.Clamp(width / 1600d, 0.75, 2.5);
+    private static double ScaleFor(int width, double displayScale = 1)
+        => Math.Clamp(width / 1600d, 0.75, 2.5) * (double.IsNaN(displayScale) || displayScale <= 0 ? 1 : displayScale);
 
     private static void DrawAnnotations(
         DrawingContext drawing,
@@ -181,9 +187,10 @@ public static class ScreenshotAnnotationRenderer
         int width,
         int height,
         int? highlightIndex,
-        double pixelsPerDip)
+        double pixelsPerDip,
+        double displayScale)
     {
-        var scale = ScaleFor(width);
+        var scale = ScaleFor(width, displayScale);
         foreach (var item in items)
         {
             var highlighted = highlightIndex == item.Index;
@@ -317,9 +324,10 @@ public static class ScreenshotAnnotationRenderer
         IReadOnlyList<DecisionSnapshotRegionMetadata> regions,
         int width,
         int height,
-        double pixelsPerDip)
+        double pixelsPerDip,
+        double displayScale)
     {
-        var scale = ScaleFor(width);
+        var scale = ScaleFor(width, displayScale);
         for (var index = 0; index < regions.Count; index++)
         {
             var region = regions[index];
@@ -350,9 +358,10 @@ public static class ScreenshotAnnotationRenderer
         DrawingContext drawing,
         IReadOnlyList<OcrTextLine> lines,
         int width,
-        double pixelsPerDip)
+        double pixelsPerDip,
+        double displayScale)
     {
-        var scale = ScaleFor(width);
+        var scale = ScaleFor(width, displayScale);
         var pen = FrozenPen(Color.FromArgb(220, 74, 222, 128), 1.4 * scale);
         var fill = Frozen(new SolidColorBrush(Color.FromArgb(18, 74, 222, 128)));
         var labelBackground = Frozen(new SolidColorBrush(Color.FromArgb(205, 14, 42, 27)));

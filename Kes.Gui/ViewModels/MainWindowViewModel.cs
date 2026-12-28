@@ -44,7 +44,7 @@ public enum InputBackendPreference
     ForegroundSendInput
 }
 
-public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
+public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
 {
     private static readonly TimeSpan MonitorInterval = TimeSpan.FromSeconds(2);
     private static readonly string RuntimeLogDirectory = Path.Combine(AppContext.BaseDirectory, "logs");
@@ -52,6 +52,9 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
     private static readonly string TechnicalLogPath = Path.Combine(RuntimeLogDirectory, "technical.log");
     private static readonly string PerformanceLogPath = Path.Combine(RuntimeLogDirectory, "performance.log");
     private static readonly string BranchPredictionLogPath = Path.Combine(RuntimeLogDirectory, "branch-prediction.jsonl");
+
+    /// <summary>每次点击一行的路由样本（ChaosModeTask.RouteSamples.cs），与 branch-prediction.jsonl 放在一起便于对齐。</summary>
+    private static readonly string RouteSampleLogPath = Path.Combine(RuntimeLogDirectory, "route-samples.jsonl");
 
     /// <summary>
     /// Dedicated file for the diagnostics that drive tuning work (frame timing, screen-change
@@ -152,6 +155,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         FrameSamples.IsEnabled = true;
         FrameSamples.SampleArchived += OnFrameSampleArchived;
         FrameSamples.SampleArchiveFailed += OnFrameSampleArchiveFailed;
+        InitializeBranchCollect();
         ConfigProfileStore.Load();
         SessionSelections.Load();
         try
@@ -239,14 +243,34 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
             {
                 _removeSelectedSessionCommand.RaiseCanExecuteChanged();
                 OnPropertyChanged(nameof(HasSelectedSession));
+                OnPropertyChanged(nameof(HasNoSelectedSession));
             }
         }
     }
 
     public bool HasSelectedSession => SelectedSession is not null;
+    public bool HasNoSelectedSession => SelectedSession is null;
     public bool HasSessions => Sessions.Count > 0;
     public bool HasNoSessions => !HasSessions;
     public bool HasNoFilteredTargets => FilteredTargets.Count == 0;
+
+    /// <summary>「全部启动」「全部暂停」的 ToolTip（按钮禁用时也显示，说明为什么不能点）。</summary>
+    public string StartAllHint => ConsoleHints.StartAllHint(Sessions.Count);
+    public string PauseAllHint => ConsoleHints.PauseAllHint(Sessions.Count);
+
+    /// <summary>捕获页窗口列表为空时的标题和说明（没检测到、被分类过滤、被搜索过滤三种情况）。</summary>
+    public ConsoleEmptyState TargetListEmptyState => ConsoleHints.TargetListEmpty(
+        DiscoveredTargets.Count,
+        SelectedTargetProfile switch
+        {
+            TargetProfile.All => "全部",
+            TargetProfile.Emulator => "模拟器",
+            _ => "PC 版"
+        },
+        TargetSearchText);
+
+    /// <summary>设置页的捕获方式 / 交互方式：「全部」和「PC 版」都显示（会话都用 Windows 目标提供者）。</summary>
+    public bool ShowsPcRuntimeOptions => SelectedTargetProfile != TargetProfile.Emulator;
     public int SelectedTargetCount => FilteredTargets.Count(target => target.IsSelected);
 
     public TargetProfile SelectedTargetProfile
@@ -260,6 +284,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
                 OnPropertyChanged(nameof(IsPcTargetProfile));
                 OnPropertyChanged(nameof(IsEmulatorTargetProfile));
                 OnPropertyChanged(nameof(SelectedTargetProfileLabel));
+                OnPropertyChanged(nameof(ShowsPcRuntimeOptions));
                 ApplyTargetFilter();
             }
         }
@@ -564,6 +589,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         }
 
         _initialized = true;
+        _ = StartBranchCollectMaintenanceAsync();
         await RefreshTargetsAsync(false);
         _monitorTask = MonitorTargetsAsync(_monitorCancellation.Token);
     }
@@ -576,6 +602,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         }
 
         _disposed = true;
+        StopBranchCollectTimer();
         FrameSamples.SampleArchived -= OnFrameSampleArchived;
         FrameSamples.SampleArchiveFailed -= OnFrameSampleArchiveFailed;
         foreach (var session in Sessions)
@@ -786,6 +813,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(FilteredTargetCount));
         OnPropertyChanged(nameof(SelectedTargetCount));
         OnPropertyChanged(nameof(HasNoFilteredTargets));
+        OnPropertyChanged(nameof(TargetListEmptyState));
         _addSelectedTargetCommand.RaiseCanExecuteChanged();
     }
 
@@ -1030,6 +1058,14 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
     {
         if (sender is not SessionViewModel session)
         {
+            return;
+        }
+
+        // 分支预测采集记录（每帧一行 JSON）只写 logs\collect，原样写入（不加会话前缀），
+        // 不进 technical.log / runtime.log / 主窗口日志列表。
+        if (IsCollectRecord(eventArgs.Tag))
+        {
+            WriteCollectRecord(eventArgs.Message);
             return;
         }
 
@@ -1427,6 +1463,8 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(RunningSessionCount));
         OnPropertyChanged(nameof(HasSessions));
         OnPropertyChanged(nameof(HasNoSessions));
+        OnPropertyChanged(nameof(StartAllHint));
+        OnPropertyChanged(nameof(PauseAllHint));
         StartAllCommand.RaiseCanExecuteChanged();
         PauseAllCommand.RaiseCanExecuteChanged();
     }
@@ -1479,12 +1517,21 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         string message,
         string? tag)
     {
+        // 分支预测采集记录只写 logs\collect\collect-yyyyMMdd.jsonl（任务发来的记录在
+        // OnSessionLogReported 里已经直接转过去，不带会话前缀；这里兜住其他来源）。
+        if (IsCollectRecord(tag))
+        {
+            WriteCollectRecord(message);
+            return;
+        }
+
         var normalizedMessage = NormalizeLogText(message);
         var isAnalysis = string.Equals(tag, "analysis", StringComparison.Ordinal);
 
         // Analysis lines live only in their own file: keeping them out of technical.log is the
-        // point of the split, otherwise the noise just moves to a second copy.
-        if (!isAnalysis)
+        // point of the split, otherwise the noise just moves to a second copy. Collect records
+        // (logs\collect) are kept out for the same reason.
+        if (TaskLogPolicy.ShouldWriteTechnicalLog(tag))
         {
             _logWriter.TryEnqueue(
                 Path.GetFileName(TechnicalLogPath),
@@ -1501,6 +1548,11 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         if (tag is "branch" or "branch-summary")
         {
             _logWriter.TryEnqueue(Path.GetFileName(BranchPredictionLogPath), normalizedMessage);
+        }
+
+        if (string.Equals(tag, Kes.Tasks.ChaosModeTask.RouteSampleLogTag, StringComparison.Ordinal))
+        {
+            _logWriter.TryEnqueue(Path.GetFileName(RouteSampleLogPath), normalizedMessage);
         }
 
         if (isAnalysis)

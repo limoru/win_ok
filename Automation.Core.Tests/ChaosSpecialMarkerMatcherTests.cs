@@ -13,6 +13,7 @@ namespace Automation.Core.Tests;
 /// 整屏、阈值 0.7。批次 D 把匹配器精修阶段改成每个候选一次 MatchTemplate（原来 25 次），
 /// 这里钉住结果：粘贴的图标在原位置被找到，真实截图里没有误命中（Python 实测其他位置最高 0.56）。
 /// </summary>
+[Trait("Category", TestCategories.Slow)]
 public sealed class ChaosSpecialMarkerMatcherTests
 {
     [Theory]

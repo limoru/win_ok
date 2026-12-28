@@ -94,6 +94,21 @@ public interface IFeatureMatcher
 }
 
 /// <summary>
+/// 可以从多个线程同时调用 <see cref="IFeatureMatcher.Find(BgraFrame, string, FeatureSearchRegion?, double?)"/>
+/// 的确定性匹配器：同一帧、同一参数、同一 <see cref="TemplateRevision"/> 总是返回相同结果，调用本身不改变
+/// 之后任何调用的结果。任务层只对实现了这个接口的匹配器在路由前并行预取模板查询；
+/// 记录调用次数/顺序的测试替身不实现它，保持串行调用。
+/// </summary>
+public interface IConcurrentFeatureMatcher : IFeatureMatcher
+{
+    /// <summary>
+    /// 模板集合的版本号。运行时注册改变了模板集合就增加；版本号不变时，同一帧同一参数的结果不变。
+    /// 预取的结果只在读取时版本号仍与预取前相同才使用。
+    /// </summary>
+    long TemplateRevision { get; }
+}
+
+/// <summary>
 /// 支持任务运行时注册模板的特征匹配器。目标主战员头像等模板不属于静态游戏素材，
 /// 由任务在信息统计页面截取后注册。
 /// </summary>

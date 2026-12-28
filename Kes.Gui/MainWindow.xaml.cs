@@ -112,6 +112,13 @@ public partial class MainWindow : Window
     private void DeveloperAnnotationButton_Click(object sender, RoutedEventArgs e)
         => OpenDeveloperPreviewWindow();
 
+    // 「找图（模板匹配）」卡片：打开 1:1 窗口并切到「找图」页（找图功能都在那个窗口里）。
+    private void DeveloperOpenSearchButton_Click(object sender, RoutedEventArgs e)
+    {
+        var previewWindow = OpenDeveloperPreviewWindow();
+        previewWindow.SidebarTabs.SelectedItem = previewWindow.SearchTab;
+    }
+
     private void OnClosing(object? sender, CancelEventArgs e)
     {
         if (_developerPreviewWindow is { IsVisible: true } previewWindow
@@ -121,7 +128,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OpenDeveloperPreviewWindow()
+    private DeveloperPreviewWindow OpenDeveloperPreviewWindow()
     {
         if (_developerPreviewWindow is { IsVisible: true } existingWindow)
         {
@@ -131,7 +138,7 @@ public partial class MainWindow : Window
             }
 
             existingWindow.Activate();
-            return;
+            return existingWindow;
         }
 
         var previewWindow = new DeveloperPreviewWindow(ViewModel)
@@ -143,6 +150,7 @@ public partial class MainWindow : Window
         _developerPreviewWindow = previewWindow;
         previewWindow.Show();
         previewWindow.Activate();
+        return previewWindow;
     }
 
     private void MinimizeButton_Click(object sender, RoutedEventArgs e)

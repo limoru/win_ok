@@ -13,24 +13,6 @@ public static class ChaosCardFlowLogic
         RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// Python _get_card_reward_priority (utils.py:105)：卡牌奖励优先级，「刷初始卡牌」非空时放到最前面，
-    /// 列表里与它相同的项去掉。卡牌奖励、卡牌分配、商店卡牌共用这一份优先级。
-    /// </summary>
-    public static IReadOnlyList<string> BuildCardRewardPriority(
-        IReadOnlyList<string> rewardList,
-        string? initialCardName)
-    {
-        ArgumentNullException.ThrowIfNull(rewardList);
-        var initial = initialCardName?.Trim() ?? string.Empty;
-        if (initial.Length == 0)
-        {
-            return rewardList;
-        }
-
-        return [initial, .. rewardList.Where(name => !string.Equals(name, initial, StringComparison.Ordinal))];
-    }
-
-    /// <summary>
     /// Python handle_card_reward (utils.py:2402-2416)：逐个优先级名（从前往后），找第一张满足
     /// 「配置名非空、卡名包含配置名、编辑距离 ≤ 1」的卡（同时满足取最左边的）。
     /// </summary>

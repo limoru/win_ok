@@ -28,7 +28,7 @@
 - 使用 ONNX OCR、OpenCvSharp 模板匹配和区域识别理解画面。
 - 支持后台窗口消息输入和前台键鼠输入，点击前会结合当前画面确认目标。
 - 共享每个会话的抓帧循环，任务判断和界面预览使用同一份带序号的画面。
-- 稳定模式（默认开启）：每次判断都整屏识别，不复用上一帧识别结果、不只识别局部；每次点击后先等待「点击后等待毫秒」（默认 800），再用点击之后才开始拍的新画面判断。关闭后启用提速路径，速度更快，但可能认错页面或用到点击前的旧画面。
+- 稳定模式（默认开启）：每次判断都整屏识别，不复用上一帧识别结果、不只识别局部；每次点击后先等待「点击后等待毫秒」（默认 800），再用点击之后才开始拍的新画面判断。「点击后自适应等待」（默认开启）在点击后约三分之一的等待时间（至少 200 毫秒）起每隔约 90 毫秒截图，画面已经明显变化并且停止变化时提前判断，画面没变或一直在动时仍等满。关闭后启用提速路径，速度更快，但可能认错页面或用到点击前的旧画面。
 
 ### 开发测试
 
@@ -88,6 +88,7 @@ dotnet run --project Kes.Gui\Kes.Gui.csproj
 - [06-gui-design.md](./06-gui-design.md)：桌面界面与多会话监视
 - [09-task-board-design.md](./09-task-board-design.md)：任务方案与状态展示
 - [11-region-slices-and-event-bus.md](./11-region-slices-and-event-bus.md)：区域切片与帧派发
+- [18-frame-branch-prediction.md](./18-frame-branch-prediction.md)：帧分支预测；「数据采集（实机连续运行）」一节说明采集文件、导出和 `tools\collect-report\report.py` 分析脚本
 - [12-design-errors-and-guardrails.md](./12-design-errors-and-guardrails.md)：设计边界与防复发约定
 - [14-ocr-robustness-proposals.md](./14-ocr-robustness-proposals.md)：OCR 稳定性改进
 
@@ -95,8 +96,13 @@ dotnet run --project Kes.Gui\Kes.Gui.csproj
 
 ```powershell
 dotnet build AutomationPlatform.slnx
-dotnet test Automation.Core.Tests\Automation.Core.Tests.csproj
+# 平时：只跑快测试（约 8 秒）
+dotnet test Automation.Core.Tests\Automation.Core.Tests.csproj --no-build --filter "Category!=Slow"
+# 提交 / 发布前：全量（约 30 秒）
+dotnet test Automation.Core.Tests\Automation.Core.Tests.csproj --no-build
 ```
+
+慢测试标了 `[Trait("Category", TestCategories.Slow)]`：用真实截图 + 真实 OCR / 模板匹配，或按真实时间等待的测试（见 `Automation.Core.Tests\TestCategories.cs`）。新写这类测试时也打上这个标签。
 
 界面启动脚本会先构建整个解决方案，再运行 WPF 客户端。
 

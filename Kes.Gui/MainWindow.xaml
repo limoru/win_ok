@@ -60,7 +60,7 @@
                             <TextBlock Text="Kes Automation"
                                        FontSize="13"
                                        FontWeight="SemiBold" />
-                            <TextBlock Text="Windows PC runtime"
+                            <TextBlock Text="卡厄思梦境 · PC 版"
                                        Style="{StaticResource CaptionText}"
                                        Margin="0,1,0,0" />
                         </StackPanel>
@@ -72,12 +72,24 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="{Binding MonitorStatusText}"
-                                   Style="{StaticResource SecondaryText}"
-                                   TextTrimming="CharacterEllipsis"
-                                   MaxWidth="520"
-                                   VerticalAlignment="Center"
-                                   Margin="20,0,0,0" />
+                        <!-- 窗口检查状态只在标题栏显示一处（捕获页不再重复）。 -->
+                        <StackPanel Orientation="Horizontal"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Center"
+                                    Margin="20,0,0,0"
+                                    Background="Transparent"
+                                    shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                                    ToolTip="程序每 2 秒检查一次游戏窗口；检测到新窗口会自动添加会话。">
+                            <Ellipse Width="7" Height="7" Fill="{StaticResource SuccessBrush}" Margin="0,0,7,0" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding MonitorStatusText}"
+                                       Style="{StaticResource SecondaryText}"
+                                       TextTrimming="CharacterEllipsis"
+                                       MaxWidth="320"
+                                       VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding LastTargetCheckText, StringFormat={} · {0}}"
+                                       Style="{StaticResource SecondaryText}"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
 
                         <Border Grid.Column="1"
                                 Height="28"
@@ -87,7 +99,9 @@
                                 BorderBrush="{StaticResource ControlBorderBrush}"
                                 BorderThickness="1"
                                 CornerRadius="5"
-                                VerticalAlignment="Center">
+                                VerticalAlignment="Center"
+                                shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                                ToolTip="已添加的会话数（每个游戏窗口一个会话）">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Ellipse Width="7" Height="7" Fill="{StaticResource AccentBrush}" Margin="0,0,7,0" />
                                 <TextBlock Text="{Binding SessionCount, StringFormat=会话 {0}}"
@@ -207,11 +221,11 @@
                                                    HorizontalAlignment="Center"
                                                    VerticalAlignment="Center" />
                                     </Border>
-                                    <StackPanel Grid.Column="1" Margin="8,0,0,0">
-                                        <TextBlock Text="Windows PC"
+                                    <StackPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock Text="PC 版"
                                                    FontSize="12"
                                                    FontWeight="SemiBold" />
-                                        <TextBlock Text="{Binding TargetCount, StringFormat={}{0} 个受支持目标}"
+                                        <TextBlock Text="{Binding TargetCount, StringFormat=检测到 {0} 个游戏窗口}"
                                                    Style="{StaticResource CaptionText}"
                                                    Margin="0,2,0,0" />
                                     </StackPanel>
@@ -229,88 +243,50 @@
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="12" />
-                                    <RowDefinition Height="348" />
+                                    <RowDefinition Height="380" />
+
                                     <RowDefinition Height="12" />
                                     <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
 
-                                <Border Grid.Row="0" Style="{StaticResource FluentCard}">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-
-                                        <Border Width="42"
-                                                Height="42"
-                                                Background="#180067C0"
-                                                CornerRadius="10"
-                                                VerticalAlignment="Center">
-                                            <iconPacks:PackIconLucide Kind="Crosshair"
-                                                       Style="{StaticResource IconText}" Width="20" Height="20"
-                                                       Foreground="{StaticResource AccentBrush}" />
-                                        </Border>
-
-                                        <StackPanel Grid.Column="1"
-                                                    Margin="12,0,18,0"
-                                                    VerticalAlignment="Center">
-                                            <TextBlock Text="Cardes Automation"
-                                                       FontSize="16"
-                                                       FontWeight="SemiBold" />
-                                            <TextBlock Text="PC 版 / 模拟器 · 持续存在性监视 · v0.1"
-                                                       Style="{StaticResource SecondaryText}"
-                                                       Margin="0,3,0,0" />
-                                        </StackPanel>
-
-                                        <Border Grid.Column="2"
-                                                Style="{StaticResource StatusPill}"
-                                                Margin="0,0,12,0">
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <iconPacks:PackIconLucide Kind="Monitor"
-                                                           Style="{StaticResource IconText}" Width="16" Height="16"
-                                                           Foreground="{StaticResource AccentBrush}"
-                                                           Margin="0,0,8,0" />
-                                                <TextBlock Text="{Binding MonitorStatusText}"
-                                                           MaxWidth="280"
-                                                           TextTrimming="CharacterEllipsis"
-                                                           VerticalAlignment="Center"
-                                                           FontSize="12" />
+                                <!-- 页头：与其它页面一样「标题 + 一句说明」，主操作「全部启动」固定在最右边。 -->
+                                <Grid Grid.Row="0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="捕获" Style="{StaticResource PageTitleText}" />
+                                        <TextBlock Text="检测到的游戏窗口会自动添加为会话；右边显示选中会话正在做什么。"
+                                                   Style="{StaticResource SecondaryText}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,4,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1"
+                                                Orientation="Horizontal"
+                                                VerticalAlignment="Center"
+                                                Margin="16,0,0,0">
+                                        <Button Command="{Binding RefreshTargetsCommand}"
+                                                Style="{StaticResource BaseButton}"
+                                                ToolTip="马上检查一次游戏窗口（平时每 2 秒自动检查）"
+                                                AutomationProperties.AutomationId="CheckTargetsButton">
+                                            <StackPanel Orientation="Horizontal">
+                                                <iconPacks:PackIconLucide Kind="RefreshCw" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,7,0" />
+                                                <TextBlock Text="立即检查" VerticalAlignment="Center" />
                                             </StackPanel>
-                                        </Border>
-
-                                        <StackPanel Grid.Column="3"
-                                                    Orientation="Horizontal"
-                                                    VerticalAlignment="Center">
-                                            <Button Command="{Binding RefreshTargetsCommand}"
-                                                    Style="{StaticResource BaseButton}"
-                                                    AutomationProperties.AutomationId="CheckTargetsButton">
-                                                <StackPanel Orientation="Horizontal">
-                                                    <iconPacks:PackIconLucide Kind="RefreshCw" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,7,0" />
-                                                    <TextBlock Text="立即检查" VerticalAlignment="Center" />
-                                                </StackPanel>
-                                            </Button>
-                                            <Button Command="{Binding ExportDiagnosticsCommand}"
-                                                    Style="{StaticResource BaseButton}"
-                                                    AutomationProperties.AutomationId="ExportDiagnosticsButton">
-                                                <StackPanel Orientation="Horizontal">
-                                                    <iconPacks:PackIconLucide Kind="FileDown" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,7,0" />
-                                                    <TextBlock Text="导出诊断" VerticalAlignment="Center" />
-                                                </StackPanel>
-                                            </Button>
-                                            <Button Command="{Binding StartAllCommand}"
-                                                    Style="{StaticResource PrimaryButton}"
-                                                    Margin="0"
-                                                    AutomationProperties.AutomationId="StartAllButton">
-                                                <StackPanel Orientation="Horizontal">
-                                                    <iconPacks:PackIconLucide Kind="Play" Style="{StaticResource IconText}" Width="14" Height="14" Foreground="White" Margin="0,0,7,0" />
-                                                    <TextBlock Text="全部启动" Foreground="White" VerticalAlignment="Center" />
-                                                </StackPanel>
-                                            </Button>
-                                        </StackPanel>
-                                    </Grid>
-                                </Border>
+                                        </Button>
+                                        <Button Command="{Binding StartAllCommand}"
+                                                Style="{StaticResource PrimaryButton}"
+                                                Margin="0"
+                                                ToolTip="{Binding StartAllHint}"
+                                                AutomationProperties.AutomationId="StartAllButton">
+                                            <StackPanel Orientation="Horizontal">
+                                                <iconPacks:PackIconLucide Kind="Play" Style="{StaticResource IconText}" Width="14" Height="14" Foreground="White" Margin="0,0,7,0" />
+                                                <TextBlock Text="全部启动" Foreground="White" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
                                 <Grid Grid.Row="2">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="1.15*" />
@@ -319,7 +295,7 @@
                                     </Grid.ColumnDefinitions>
 
                                     <HeaderedContentControl Grid.Column="0"
-                                                            Header="运行目标"
+                                                            Header="游戏窗口"
                                                             Style="{StaticResource CardControl}">
                                         <Grid>
                                             <Grid.RowDefinitions>
@@ -344,14 +320,14 @@
                                                         AutomationProperties.AutomationId="TargetProfileAll" />
                                                 <Button Content="PC 版"
                                                         Style="{StaticResource ProfileButton}"
-                                                        Margin="0,0,6,0"
+                                                        Margin="2,0"
                                                         IsDefault="{Binding IsPcTargetProfile}"
                                                         Command="{Binding SelectTargetProfileCommand}"
                                                         CommandParameter="PC"
                                                         AutomationProperties.AutomationId="TargetProfilePc" />
                                                 <Button Content="模拟器"
                                                         Style="{StaticResource ProfileButton}"
-                                                        Margin="6,0,0,0"
+                                                        Margin="4,0,0,0"
                                                         IsDefault="{Binding IsEmulatorTargetProfile}"
                                                         Command="{Binding SelectTargetProfileCommand}"
                                                         CommandParameter="Emulator"
@@ -385,28 +361,12 @@
                                                 </StackPanel>
                                             </Grid>
 
-                                            <Grid Grid.Row="4">
-                                                <TextBox x:Name="TargetSearchBox"
-                                                         Text="{Binding TargetSearchText, UpdateSourceTrigger=PropertyChanged}"
-                                                         Style="{StaticResource FluentTextBox}"
-                                                         AutomationProperties.AutomationId="TargetSearchBox" />
-                                                <TextBlock Text="搜索实例或进程"
-                                                           Margin="11,0,0,0"
-                                                           Foreground="#7A7A7A"
-                                                           VerticalAlignment="Center"
-                                                           IsHitTestVisible="False">
-                                                    <TextBlock.Style>
-                                                        <Style TargetType="{x:Type TextBlock}">
-                                                            <Setter Property="Visibility" Value="Collapsed" />
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding Text, ElementName=TargetSearchBox}" Value="">
-                                                                    <Setter Property="Visibility" Value="Visible" />
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </TextBlock.Style>
-                                                </TextBlock>
-                                            </Grid>
+                                            <TextBox x:Name="TargetSearchBox"
+                                                     Grid.Row="4"
+                                                     Text="{Binding TargetSearchText, UpdateSourceTrigger=PropertyChanged}"
+                                                     Tag="搜索窗口名称、进程名或窗口类"
+                                                     Style="{StaticResource FluentTextBox}"
+                                                     AutomationProperties.AutomationId="TargetSearchBox" />
 
                                             <Grid Grid.Row="6">
                                                 <ListBox ItemsSource="{Binding FilteredTargets}"
@@ -417,6 +377,14 @@
                                                     <ListBox.ItemTemplate>
                                                         <DataTemplate>
                                                             <Grid Margin="8">
+                                                                <Grid.ToolTip>
+                                                                    <StackPanel>
+                                                                        <TextBlock Text="{Binding WindowTitle, StringFormat=窗口标题：{0}}" />
+                                                                        <TextBlock Text="{Binding ProcessPath, StringFormat=程序：{0}}" Margin="0,3,0,0" />
+                                                                        <TextBlock Text="{Binding WindowClass, StringFormat=窗口类：{0}}" Margin="0,3,0,0" />
+                                                                        <TextBlock Text="{Binding SizeText, StringFormat=客户区：{0}}" Margin="0,3,0,0" />
+                                                                    </StackPanel>
+                                                                </Grid.ToolTip>
                                                                 <Grid.ColumnDefinitions>
                                                                     <ColumnDefinition Width="36" />
                                                                     <ColumnDefinition Width="*" />
@@ -427,7 +395,7 @@
                                                                         Background="#140067C0"
                                                                         CornerRadius="6"
                                                                         VerticalAlignment="Center">
-                                                                    <iconPacks:PackIconLucide Kind="Crosshair"
+                                                                    <iconPacks:PackIconLucide Kind="AppWindow"
                                                                                Style="{StaticResource IconText}" Width="15" Height="15"
                                                                                Foreground="{StaticResource AccentBrush}" />
                                                                 </Border>
@@ -443,45 +411,76 @@
                                                                                Margin="0,3,0,0"
                                                                                TextTrimming="CharacterEllipsis" />
                                                                 </StackPanel>
-                                                                <Border Grid.Column="2"
-                                                                        Padding="7,2"
-                                                                        Background="#120067C0"
-                                                                        CornerRadius="4"
-                                                                        VerticalAlignment="Center">
-                                                                    <TextBlock Text="{Binding StateLabel}"
-                                                                               FontSize="11"
-                                                                               Foreground="{StaticResource AccentBrush}" />
+                                                                <Border Grid.Column="2">
+                                                                    <Border.Style>
+                                                                        <Style TargetType="{x:Type Border}" BasedOn="{StaticResource BadgeBorder}">
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding Candidate.IsAvailable}" Value="False">
+                                                                                    <Setter Property="Background" Value="#0F000000" />
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </Border.Style>
+                                                                    <TextBlock>
+                                                                        <TextBlock.Style>
+                                                                            <Style TargetType="{x:Type TextBlock}" BasedOn="{StaticResource BadgeText}">
+                                                                                <Setter Property="Text" Value="窗口已打开" />
+                                                                                <Style.Triggers>
+                                                                                    <DataTrigger Binding="{Binding Candidate.IsAvailable}" Value="False">
+                                                                                        <Setter Property="Text" Value="窗口未打开" />
+                                                                                        <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}" />
+                                                                                    </DataTrigger>
+                                                                                </Style.Triggers>
+                                                                            </Style>
+                                                                        </TextBlock.Style>
+                                                                    </TextBlock>
                                                                 </Border>
                                                             </Grid>
                                                         </DataTemplate>
                                                     </ListBox.ItemTemplate>
                                                 </ListBox>
 
+                                                <!-- 空状态：说明为什么是空的（没检测到 / 被分类或搜索过滤），并给出下一步。 -->
                                                 <StackPanel HorizontalAlignment="Center"
                                                             VerticalAlignment="Center"
-                                                            IsHitTestVisible="False"
+                                                            MaxWidth="380"
                                                             Visibility="{Binding HasNoFilteredTargets, Converter={StaticResource BooleanToVisibilityConverter}}">
-                                                    <TextBlock Text="未检测到当前档位目标"
-                                                               FontSize="13"
+                                                    <Border Width="40"
+                                                            Height="40"
+                                                            Background="#140067C0"
+                                                            CornerRadius="10"
+                                                            HorizontalAlignment="Center">
+                                                        <iconPacks:PackIconLucide Kind="AppWindow"
+                                                                                  Style="{StaticResource IconText}" Width="18" Height="18"
+                                                                                  Foreground="{StaticResource AccentBrush}" />
+                                                    </Border>
+                                                    <TextBlock Text="{Binding TargetListEmptyState.Title}"
+                                                               FontSize="14"
                                                                FontWeight="SemiBold"
-                                                               HorizontalAlignment="Center" />
-                                                    <TextBlock Text="{Binding MonitorStatusText}"
-                                                               Style="{StaticResource CaptionText}"
+                                                               HorizontalAlignment="Center"
+                                                               Margin="0,10,0,0" />
+                                                    <TextBlock Text="{Binding TargetListEmptyState.Hint}"
+                                                               Style="{StaticResource SecondaryText}"
+                                                               TextWrapping="Wrap"
+                                                               TextAlignment="Center"
                                                                HorizontalAlignment="Center"
                                                                Margin="0,4,0,0" />
+                                                    <Button Command="{Binding RefreshTargetsCommand}"
+                                                            Style="{StaticResource BaseButton}"
+                                                            HorizontalAlignment="Center"
+                                                            Margin="0,12,0,0">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <iconPacks:PackIconLucide Kind="RefreshCw" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,7,0" />
+                                                            <TextBlock Text="立即检查" VerticalAlignment="Center" />
+                                                        </StackPanel>
+                                                    </Button>
                                                 </StackPanel>
                                             </Grid>
 
-                                            <Grid Grid.Row="8">
-                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <TextBlock Text="{Binding FilteredTargetCount, StringFormat={}{0} 个目标}"
-                                                               Style="{StaticResource CaptionText}" />
-                                                    <TextBlock Text=" · "
-                                                               Style="{StaticResource CaptionText}" />
-                                                    <TextBlock Text="{Binding LastTargetCheckText}"
-                                                               Style="{StaticResource CaptionText}" />
-                                                </StackPanel>
-                                            </Grid>
+                                            <TextBlock Grid.Row="8"
+                                                       Text="{Binding FilteredTargetCount, StringFormat={}{0} 个窗口 · 每个窗口自动对应一个会话（会话在任务页管理）}"
+                                                       Style="{StaticResource CaptionText}"
+                                                       TextTrimming="CharacterEllipsis" />
                                         </Grid>
                                     </HeaderedContentControl>
 
@@ -489,113 +488,169 @@
                                                             Header="当前活动"
                                                             Style="{StaticResource CardControl}">
                                         <Grid>
-                                            <Grid.RowDefinitions>
-                                                <RowDefinition Height="Auto" />
-                                                <RowDefinition Height="12" />
-                                                <RowDefinition Height="Auto" />
-                                                <RowDefinition Height="10" />
-                                                <RowDefinition Height="Auto" />
-                                                <RowDefinition Height="12" />
-                                                <RowDefinition Height="*" />
-                                                <RowDefinition Height="12" />
-                                                <RowDefinition Height="Auto" />
-                                                <RowDefinition Height="10" />
-                                                <RowDefinition Height="Auto" />
-                                            </Grid.RowDefinitions>
-
-                                            <Grid Grid.Row="0">
-                                                <Border Padding="8,3"
-                                                        Background="{StaticResource AccentSoftBrush}"
-                                                        CornerRadius="5"
-                                                        HorizontalAlignment="Left">
-                                                    <TextBlock Text="{Binding SelectedSession.ActivityStatusLabel, TargetNullValue=空闲, FallbackValue=空闲}"
-                                                               FontSize="11"
-                                                               FontWeight="SemiBold"
-                                                               Foreground="{StaticResource AccentBrush}" />
+                                            <!-- 没有会话：只显示一段说明，不再摆一排「等待任务 / 尚未连接 / -」占位。 -->
+                                            <StackPanel HorizontalAlignment="Center"
+                                                        VerticalAlignment="Center"
+                                                        MaxWidth="320"
+                                                        Visibility="{Binding HasNoSelectedSession, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                <Border Width="40"
+                                                        Height="40"
+                                                        Background="#140067C0"
+                                                        CornerRadius="10"
+                                                        HorizontalAlignment="Center">
+                                                    <iconPacks:PackIconLucide Kind="Activity"
+                                                                              Style="{StaticResource IconText}" Width="18" Height="18"
+                                                                              Foreground="{StaticResource AccentBrush}" />
                                                 </Border>
-                                                <TextBlock Text="{Binding SelectedSession.SessionId, TargetNullValue=暂无会话, FallbackValue=暂无会话}"
-                                                           Style="{StaticResource CaptionText}"
-                                                           HorizontalAlignment="Right"
-                                                           VerticalAlignment="Center" />
-                                            </Grid>
-
-                                            <StackPanel Grid.Row="2">
-                                                <TextBlock Text="当前任务" Style="{StaticResource CaptionText}" />
-                                                <TextBlock Text="{Binding SelectedSession.CurrentActivityTitle, TargetNullValue=等待任务, FallbackValue=等待任务}"
-                                                           FontSize="19"
-                                                           FontWeight="SemiBold"
-                                                           TextTrimming="CharacterEllipsis"
-                                                           Margin="0,2,0,0" />
-                                            </StackPanel>
-
-                                            <StackPanel Grid.Row="4">
-                                                <TextBlock Text="当前步骤" Style="{StaticResource CaptionText}" />
-                                                <TextBlock Text="{Binding SelectedSession.CurrentActivityStep, TargetNullValue=尚未连接任务运行时, FallbackValue=尚未连接任务运行时}"
+                                                <TextBlock Text="还没有会话"
                                                            FontSize="14"
                                                            FontWeight="SemiBold"
-                                                           TextTrimming="CharacterEllipsis"
-                                                           Margin="0,2,0,0" />
+                                                           HorizontalAlignment="Center"
+                                                           Margin="0,10,0,0" />
+                                                <TextBlock Text="检测到游戏窗口后会自动添加会话；启动后这里显示当前任务、步骤和刷取进度。"
+                                                           Style="{StaticResource SecondaryText}"
+                                                           TextWrapping="Wrap"
+                                                           TextAlignment="Center"
+                                                           HorizontalAlignment="Center"
+                                                           Margin="0,4,0,0" />
                                             </StackPanel>
 
-                                            <TextBlock Grid.Row="6"
-                                                       Text="{Binding SelectedSession.CurrentActivityDetail, TargetNullValue=添加并启动一个会话后，这里会显示游戏内正在执行的操作。, FallbackValue=添加并启动一个会话后，这里会显示游戏内正在执行的操作。}"
-                                                       Style="{StaticResource SecondaryText}"
-                                                       TextWrapping="Wrap"
-                                                       TextTrimming="CharacterEllipsis"
-                                                       MaxHeight="52" />
+                                            <Grid Visibility="{Binding HasSelectedSession, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="12" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="10" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="12" />
+                                                    <RowDefinition Height="*" />
+                                                    <RowDefinition Height="12" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="10" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
 
-                                            <Border Grid.Row="8"
-                                                    Padding="12,8"
-                                                    Background="#0C000000"
-                                                    CornerRadius="6">
-                                                <Grid>
+                                                <Grid Grid.Row="0">
                                                     <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*" />
                                                         <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
                                                     </Grid.ColumnDefinitions>
-                                                    <StackPanel>
-                                                        <TextBlock Text="刷取进度" Style="{StaticResource CaptionText}" />
-                                                        <TextBlock Text="{Binding SelectedSession.ActivityProgressText, TargetNullValue=-, FallbackValue=-}"
-                                                                   FontSize="20"
-                                                                   FontWeight="SemiBold"
-                                                                   Margin="0,1,0,0" />
-                                                    </StackPanel>
-                                                    <ProgressBar Grid.Column="1"
-                                                                 Width="112"
-                                                                 Height="6"
-                                                                 Minimum="0"
-                                                                 Maximum="100"
-                                                                 Value="{Binding SelectedSession.ActivityProgressValue, Mode=OneWay, TargetNullValue=0, FallbackValue=0}"
-                                                                 Background="#18000000"
-                                                                 Foreground="{StaticResource AccentBrush}"
-                                                                 BorderThickness="0"
-                                                                 HorizontalAlignment="Right"
-                                                                 VerticalAlignment="Center" />
+                                                    <Border Style="{StaticResource BadgeBorder}">
+                                                        <TextBlock Text="{Binding SelectedSession.ActivityStatusLabel, FallbackValue=空闲}"
+                                                                   Style="{StaticResource BadgeText}" />
+                                                    </Border>
+                                                    <TextBlock Grid.Column="1"
+                                                               Style="{StaticResource CaptionText}"
+                                                               HorizontalAlignment="Right"
+                                                               VerticalAlignment="Center"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               Margin="12,0,0,0">
+                                                        <Run Text="{Binding SelectedSession.SessionId, Mode=OneWay}" />
+                                                        <Run Text=" · " />
+                                                        <Run Text="{Binding SelectedSession.StateLabel, Mode=OneWay}" />
+                                                    </TextBlock>
                                                 </Grid>
-                                            </Border>
 
-                                            <TextBlock Grid.Row="10"
-                                                       Text="{Binding SelectedSession.ActivityUpdatedText, StringFormat=更新于 {0}, TargetNullValue=更新于 --:--:--, FallbackValue=更新于 --:--:--}"
-                                                       Style="{StaticResource CaptionText}"
-                                                       HorizontalAlignment="Right" />
+                                                <StackPanel Grid.Row="2">
+                                                    <TextBlock Text="当前任务" Style="{StaticResource CaptionText}" />
+                                                    <TextBlock Text="{Binding SelectedSession.CurrentActivityTitle}"
+                                                               FontSize="19"
+                                                               FontWeight="SemiBold"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               Margin="0,2,0,0" />
+                                                </StackPanel>
+
+                                                <StackPanel Grid.Row="4">
+                                                    <TextBlock Text="当前步骤" Style="{StaticResource CaptionText}" />
+                                                    <TextBlock Text="{Binding SelectedSession.CurrentActivityStep}"
+                                                               FontSize="14"
+                                                               FontWeight="SemiBold"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               Margin="0,2,0,0" />
+                                                </StackPanel>
+
+                                                <TextBlock Grid.Row="6"
+                                                           Text="{Binding SelectedSession.CurrentActivityDetail}"
+                                                           ToolTip="{Binding SelectedSession.CurrentActivityDetail}"
+                                                           Style="{StaticResource SecondaryText}"
+                                                           TextWrapping="Wrap"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           MaxHeight="52" />
+
+                                                <Border Grid.Row="8"
+                                                        Padding="12,8"
+                                                        Background="#0C000000"
+                                                        CornerRadius="6">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <StackPanel>
+                                                            <TextBlock Text="刷取进度" Style="{StaticResource CaptionText}" />
+                                                            <TextBlock Margin="0,1,0,0">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="{x:Type TextBlock}">
+                                                                        <Setter Property="Text" Value="{Binding SelectedSession.ActivityProgressText}" />
+                                                                        <Setter Property="FontSize" Value="20" />
+                                                                        <Setter Property="FontWeight" Value="SemiBold" />
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding SelectedSession.HasActivityProgress}" Value="False">
+                                                                                <Setter Property="Text" Value="暂无进度（开始刷取后显示「第几次 / 共几次」）" />
+                                                                                <Setter Property="FontSize" Value="12" />
+                                                                                <Setter Property="FontWeight" Value="Normal" />
+                                                                                <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}" />
+                                                                                <Setter Property="Margin" Value="0,4,0,2" />
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                        </StackPanel>
+                                                        <ProgressBar Grid.Column="1"
+                                                                     Width="112"
+                                                                     Height="6"
+                                                                     Minimum="0"
+                                                                     Maximum="100"
+                                                                     Value="{Binding SelectedSession.ActivityProgressValue, Mode=OneWay, FallbackValue=0}"
+                                                                     Background="#18000000"
+                                                                     Foreground="{StaticResource AccentBrush}"
+                                                                     BorderThickness="0"
+                                                                     HorizontalAlignment="Right"
+                                                                     VerticalAlignment="Center"
+                                                                     Visibility="{Binding SelectedSession.HasActivityProgress, Converter={StaticResource BooleanToVisibilityConverter}, FallbackValue=Collapsed}" />
+                                                    </Grid>
+                                                </Border>
+
+                                                <TextBlock Grid.Row="10"
+                                                           Text="{Binding SelectedSession.ActivityUpdatedText, StringFormat=更新于 {0}}"
+                                                           Style="{StaticResource CaptionText}"
+                                                           HorizontalAlignment="Right" />
+                                            </Grid>
                                         </Grid>
                                     </HeaderedContentControl>
                                 </Grid>
                                 <Border Grid.Row="4" Style="{StaticResource FluentCard}" Padding="12">
                                     <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
                                         <StackPanel Orientation="Horizontal">
                                             <Button Command="{Binding ExportDiagnosticsCommand}"
-                                                    Style="{StaticResource BaseButton}">
+                                                    Style="{StaticResource BaseButton}"
+                                                    ToolTip="把目标、会话和当前活动写成 diagnostics 目录下的 JSON 文件"
+                                                    AutomationProperties.AutomationId="ExportDiagnosticsButton">
                                                 <StackPanel Orientation="Horizontal">
                                                     <iconPacks:PackIconLucide Kind="FileDown" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,7,0" />
-                                                    <TextBlock Text="导出日志" VerticalAlignment="Center" />
+                                                    <TextBlock Text="导出诊断" VerticalAlignment="Center" />
                                                 </StackPanel>
                                             </Button>
                                             <Button Command="{Binding OpenDiagnosticsFolderCommand}"
                                                     Style="{StaticResource BaseButton}">
                                                 <StackPanel Orientation="Horizontal">
                                                     <iconPacks:PackIconLucide Kind="FolderOpen" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,7,0" />
-                                                    <TextBlock Text="诊断目录" VerticalAlignment="Center" />
+                                                    <TextBlock Text="打开诊断目录" VerticalAlignment="Center" />
                                                 </StackPanel>
                                             </Button>
                                             <Button Command="{Binding NavigateCommand}"
@@ -607,16 +662,22 @@
                                                 </StackPanel>
                                             </Button>
                                         </StackPanel>
-                                        <StackPanel Orientation="Horizontal"
-                                                    HorizontalAlignment="Right"
-                                                    VerticalAlignment="Center">
-                                            <TextBlock Text="覆盖层"
+                                        <!-- 覆盖层还没有实现：开关禁用并标「暂未生效」。 -->
+                                        <StackPanel Grid.Column="1"
+                                                    Orientation="Horizontal"
+                                                    VerticalAlignment="Center"
+                                                    Margin="12,0,4,0">
+
+                                            <TextBlock Text="运行覆盖层"
                                                        Style="{StaticResource SecondaryText}"
-                                                       VerticalAlignment="Center"
-                                                       Margin="0,0,8,0" />
-                                            <ToggleButton IsChecked="True"
+                                                       VerticalAlignment="Center" />
+                                            <Border Style="{StaticResource NotYetEffectiveBadge}" Margin="8,0,10,0">
+                                                <TextBlock Text="暂未生效" Style="{StaticResource MutedBadgeText}" />
+                                            </Border>
+                                            <ToggleButton IsChecked="False"
+                                                          IsEnabled="False"
                                                           Style="{StaticResource SwitchToggle}"
-                                                          ToolTip="切换运行覆盖层" />
+                                                          ToolTip="在游戏窗口上叠加运行状态的覆盖层还没有实现。" />
                                         </StackPanel>
                                     </Grid>
                                 </Border>
@@ -636,41 +697,51 @@
                                 </Grid.RowDefinitions>
 
                                 <Grid Grid.Row="0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
                                     <StackPanel>
                                         <TextBlock Text="任务" Style="{StaticResource PageTitleText}" />
-                                        <TextBlock Text="查看任务目录，并管理已绑定会话的运行状态。"
+                                        <TextBlock Text="给每个会话选任务方案和配置方案，然后启动。"
                                                    Style="{StaticResource SecondaryText}"
+                                                   TextWrapping="Wrap"
                                                    Margin="0,4,0,0" />
                                     </StackPanel>
-                                    <StackPanel Orientation="Horizontal"
-                                                HorizontalAlignment="Right"
-                                                VerticalAlignment="Center">
-                                        <Button Command="{Binding StartAllCommand}"
-                                                Style="{StaticResource PrimaryButton}">
-                                            <StackPanel Orientation="Horizontal">
-                                                <iconPacks:PackIconLucide Kind="Play" Style="{StaticResource IconText}" Width="14" Height="14" Foreground="White" Margin="0,0,7,0" />
-                                                <TextBlock Text="全部启动" Foreground="White" VerticalAlignment="Center" />
-                                            </StackPanel>
-                                        </Button>
-                                        <Button Command="{Binding PauseAllCommand}"
-                                                Style="{StaticResource BaseButton}">
-                                            <StackPanel Orientation="Horizontal">
-                                                <iconPacks:PackIconLucide Kind="Pause" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,7,0" />
-                                                <TextBlock Text="全部暂停" VerticalAlignment="Center" />
-                                            </StackPanel>
-                                        </Button>
+                                    <!-- 与捕获页一致：主操作「全部启动」固定在最右边。 -->
+                                    <StackPanel Grid.Column="1"
+                                                Orientation="Horizontal"
+                                                VerticalAlignment="Center"
+                                                Margin="16,0,0,0">
                                         <Button Command="{Binding ExportDiagnosticsCommand}"
                                                 Style="{StaticResource BaseButton}"
-                                                Margin="0">
+                                                ToolTip="把目标、会话和当前活动写成 diagnostics 目录下的 JSON 文件">
                                             <StackPanel Orientation="Horizontal">
                                                 <iconPacks:PackIconLucide Kind="FileDown" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,7,0" />
                                                 <TextBlock Text="导出诊断" VerticalAlignment="Center" />
                                             </StackPanel>
                                         </Button>
+                                        <Button Command="{Binding PauseAllCommand}"
+                                                Style="{StaticResource BaseButton}"
+                                                ToolTip="{Binding PauseAllHint}">
+                                            <StackPanel Orientation="Horizontal">
+                                                <iconPacks:PackIconLucide Kind="Pause" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,7,0" />
+                                                <TextBlock Text="全部暂停" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button Command="{Binding StartAllCommand}"
+                                                Style="{StaticResource PrimaryButton}"
+                                                Margin="0"
+                                                ToolTip="{Binding StartAllHint}">
+                                            <StackPanel Orientation="Horizontal">
+                                                <iconPacks:PackIconLucide Kind="Play" Style="{StaticResource IconText}" Width="14" Height="14" Foreground="White" Margin="0,0,7,0" />
+                                                <TextBlock Text="全部启动" Foreground="White" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
                                     </StackPanel>
                                 </Grid>
 
-                                                                                                <HeaderedContentControl Grid.Row="2"
+                                <HeaderedContentControl Grid.Row="2"
                                                         Header="任务目录"
                                                         Style="{StaticResource CardControl}">
                                     <Grid>
@@ -694,36 +765,31 @@
                                                 <TextBlock Text="自动卡厄思模式"
                                                            FontSize="14"
                                                            FontWeight="SemiBold" />
-                                                <TextBlock Text="主任务"
-                                                           Margin="8,0,0,0"
-                                                           Style="{StaticResource CaptionText}"
-                                                           VerticalAlignment="Center" />
+                                                <Border Style="{StaticResource MutedBadgeBorder}" Margin="8,0,0,0">
+                                                    <TextBlock Text="主任务 · 可用" Style="{StaticResource MutedBadgeText}" />
+                                                </Border>
                                             </StackPanel>
-                                            <TextBlock Text="按任务方案配置主战员、卡牌、路线、装备与赛季选项。"
+                                            <TextBlock Text="按配置方案选择主战员、卡牌、路线、装备与赛季选项。"
                                                        Margin="0,4,0,0"
                                                        Style="{StaticResource SecondaryText}"
                                                        TextWrapping="Wrap" />
-                                            <TextBlock Text="任务可使用已保存方案运行；当前步骤和状态会同步到会话面板。"
+                                            <TextBlock Text="在下面的会话卡片里把任务方案选为「自动卡厄思模式」并选一个配置方案；运行时的步骤和进度显示在捕获页「当前活动」。"
                                                        Margin="0,3,0,0"
                                                        Style="{StaticResource CaptionText}"
                                                        TextWrapping="Wrap" />
                                         </StackPanel>
-                                        <StackPanel Grid.Column="2"
-                                                    Orientation="Horizontal"
-                                                    VerticalAlignment="Top">
-                                            <Border Padding="7,2"
-                                                    Background="#0D000000"
-                                                    CornerRadius="4"
-                                                    VerticalAlignment="Center">
-                                                <TextBlock Text="可用"
-                                                           FontSize="11"
-                                                           Foreground="{StaticResource TextSecondaryBrush}" />
-                                            </Border>
-                                            <Button Content="战员设置"
-                                                    Margin="10,0,0,0"
-                                                    Style="{StaticResource PrimaryButton}"
-                                                    Click="OpenChaosModeSettingsButton_Click" />
-                                        </StackPanel>
+                                        <Button Grid.Column="2"
+                                                Margin="0"
+                                                VerticalAlignment="Top"
+                                                Style="{StaticResource BaseButton}"
+                                                ToolTip="打开卡厄思模式设置：有会话时编辑选中会话的配置方案，没有会话时编辑默认设置。"
+                                                Click="OpenChaosModeSettingsButton_Click"
+                                                AutomationProperties.AutomationId="OpenChaosModeSettingsButton">
+                                            <StackPanel Orientation="Horizontal">
+                                                <iconPacks:PackIconLucide Kind="SlidersHorizontal" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,7,0" />
+                                                <TextBlock Text="模式设置" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
                                     </Grid>
                                 </HeaderedContentControl>
 
@@ -733,12 +799,11 @@
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
                                                 <Border Style="{StaticResource FluentCard}"
-                                                        MinHeight="112"
                                                         Margin="0,0,0,8"
-                                                        Padding="14,10">
+                                                        Padding="16,12">
                                                     <Grid>
                                                         <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="42" />
+                                                            <ColumnDefinition Width="44" />
                                                             <ColumnDefinition Width="*" />
                                                             <ColumnDefinition Width="Auto" />
                                                         </Grid.ColumnDefinitions>
@@ -747,27 +812,21 @@
                                                                 Height="34"
                                                                 Background="#160067C0"
                                                                 CornerRadius="8"
-                                                                VerticalAlignment="Center">
-                                                            <iconPacks:PackIconLucide Kind="ListChecks"
+                                                                VerticalAlignment="Top">
+                                                            <iconPacks:PackIconLucide Kind="AppWindow"
                                                                        Style="{StaticResource IconText}" Width="16" Height="16"
                                                                        Foreground="{StaticResource AccentBrush}" />
                                                         </Border>
 
                                                         <StackPanel Grid.Column="1"
-                                                                    Margin="10,0,18,0"
-                                                                    VerticalAlignment="Center">
+                                                                    Margin="8,0,18,0">
                                                             <StackPanel Orientation="Horizontal">
                                                                 <TextBlock Text="{Binding SessionId}"
                                                                            FontSize="14"
-                                                                           FontWeight="SemiBold" />
-                                                                <Border Margin="8,0,0,0"
-                                                                        Padding="7,1"
-                                                                        Background="#120067C0"
-                                                                        CornerRadius="4"
-                                                                        VerticalAlignment="Center">
-                                                                    <TextBlock Text="{Binding StateLabel}"
-                                                                               FontSize="11"
-                                                                               Foreground="{StaticResource AccentBrush}" />
+                                                                           FontWeight="SemiBold"
+                                                                           VerticalAlignment="Center" />
+                                                                <Border Style="{StaticResource BadgeBorder}" Margin="8,0,0,0">
+                                                                    <TextBlock Text="{Binding StateLabel}" Style="{StaticResource BadgeText}" />
                                                                 </Border>
                                                                 <TextBlock Text="{Binding AccountLabel}"
                                                                            Style="{StaticResource CaptionText}"
@@ -776,95 +835,132 @@
                                                             </StackPanel>
                                                             <TextBlock Margin="0,5,0,0"
                                                                        Style="{StaticResource SecondaryText}"
-                                                                       TextTrimming="CharacterEllipsis">
+                                                                       TextTrimming="CharacterEllipsis"
+                                                                       ToolTip="{Binding LastMessage}">
                                                                 <Run Text="{Binding Binding.DisplayName, Mode=OneWay}" />
                                                                 <Run Text=" · " />
                                                                 <Run Text="{Binding LastMessage, Mode=OneWay}" />
                                                             </TextBlock>
-                                                            <Grid Margin="0,8,0,0">
+                                                            <Grid Margin="0,10,0,0">
                                                                 <Grid.ColumnDefinitions>
-                                                                    <ColumnDefinition Width="Auto" />
-                                                                    <ColumnDefinition Width="220" />
-                                                                    <ColumnDefinition Width="Auto" />
+                                                                    <ColumnDefinition Width="64" />
+                                                                    <ColumnDefinition Width="240" />
+                                                                    <ColumnDefinition Width="*" />
                                                                 </Grid.ColumnDefinitions>
+                                                                <Grid.RowDefinitions>
+                                                                    <RowDefinition Height="Auto" />
+                                                                    <RowDefinition Height="Auto" />
+                                                                </Grid.RowDefinitions>
                                                                 <TextBlock Text="任务方案"
-                                                                           Style="{StaticResource CaptionText}"
-                                                                           VerticalAlignment="Center"
-                                                                           Margin="0,0,8,0" />
+                                                                           Style="{StaticResource SecondaryText}"
+                                                                           VerticalAlignment="Center" />
                                                                 <ComboBox Grid.Column="1"
-                                                                          Height="32"
                                                                           ItemsSource="{Binding TaskPlanOptions}"
                                                                           SelectedItem="{Binding SelectedTaskPlanOption, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                                           DisplayMemberPath="DisplayName"
-                                                                          IsEnabled="{Binding CanChangeTaskPlan}" />
+                                                                          IsEnabled="{Binding CanChangeTaskPlan}">
+                                                                    <ComboBox.Style>
+                                                                        <Style TargetType="{x:Type ComboBox}" BasedOn="{StaticResource FluentComboBox}">
+                                                                            <Setter Property="ToolTip" Value="选择这个窗口运行的任务；「暂不选择」只连接窗口不运行任务。" />
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding CanChangeTaskPlan}" Value="False">
+                                                                                    <Setter Property="ToolTip" Value="会话运行中不能切换，先停止会话。" />
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </ComboBox.Style>
+                                                                </ComboBox>
                                                                 <TextBlock Grid.Column="2"
                                                                            Text="{Binding SelectedTaskPlanOption.AvailabilityLabel}"
                                                                            Style="{StaticResource CaptionText}"
                                                                            VerticalAlignment="Center"
-                                                                           Margin="8,0,0,0" />
-                                                            </Grid>
-                                                                                                                    <Grid Margin="0,6,0,0"
-                                                                  Visibility="{Binding HasSelectedChaosModeTask, Converter={StaticResource BooleanToVisibilityConverter}}">
-                                                                <Grid.ColumnDefinitions>
-                                                                    <ColumnDefinition Width="Auto" />
-                                                                    <ColumnDefinition Width="220" />
-                                                                </Grid.ColumnDefinitions>
-                                                                <TextBlock Text="配置方案"
-                                                                           Style="{StaticResource CaptionText}"
+                                                                           Margin="10,0,0,0" />
+                                                                <TextBlock Grid.Row="1"
+                                                                           Text="配置方案"
+                                                                           Style="{StaticResource SecondaryText}"
                                                                            VerticalAlignment="Center"
-                                                                           Margin="0,0,8,0" />
-                                                                <ComboBox Grid.Column="1"
-                                                                          Height="32"
+                                                                           Margin="0,6,0,0"
+                                                                           Visibility="{Binding HasSelectedChaosModeTask, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                                                                <ComboBox Grid.Row="1"
+                                                                          Grid.Column="1"
+                                                                          Margin="0,6,0,0"
+                                                                          Tag="未选择配置方案"
                                                                           ItemsSource="{Binding ChaosModeProfiles}"
                                                                           SelectedItem="{Binding SelectedChaosModeProfile, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                                           DisplayMemberPath="Name"
-                                                                          IsEnabled="{Binding CanChangeTaskPlan}" />
+                                                                          IsEnabled="{Binding CanChangeTaskPlan}"
+                                                                          Visibility="{Binding HasSelectedChaosModeTask, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                                    <ComboBox.Style>
+                                                                        <Style TargetType="{x:Type ComboBox}" BasedOn="{StaticResource FluentComboBox}">
+                                                                            <Setter Property="ToolTip" Value="这个会话使用的卡厄思模式配置方案；方案在「模式设置」里新建和修改。" />
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding CanChangeTaskPlan}" Value="False">
+                                                                                    <Setter Property="ToolTip" Value="会话运行中不能切换，先停止会话。" />
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </ComboBox.Style>
+                                                                </ComboBox>
                                                             </Grid>
-</StackPanel>
+                                                        </StackPanel>
 
+                                                        <!-- 操作：启动 / 暂停 / 停止带文字，设置和移除用图标；位置固定在卡片右侧。 -->
                                                         <StackPanel Grid.Column="2"
                                                                     Orientation="Horizontal"
                                                                     VerticalAlignment="Center">
-                                                            <Button
-                                                                    ToolTip="配置任务"
-                                                                    Style="{StaticResource SubtleButton}"
-                                                                    FontSize="14"
-                                                                    IsEnabled="{Binding HasSelectedTask}"
-                                                                    Click="OpenSessionTaskSettingsButton_Click">
-                                                                <iconPacks:PackIconLucide Kind="Settings" Width="14" Height="14" />
-                                                            </Button>
-                                                            <Button
-                                                                    ToolTip="启动"
-                                                                    Style="{StaticResource SubtleButton}"
-                                                                    FontSize="14"
+                                                            <Button Style="{StaticResource BaseButton}"
+                                                                    Foreground="{StaticResource AccentBrush}"
+                                                                    ToolTip="启动这个会话（已暂停时继续）"
                                                                     Command="{Binding DataContext.StartSessionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                                    CommandParameter="{Binding}" >
-<iconPacks:PackIconLucide Kind="Play" Width="14" Height="14" />
-</Button>
-                                                            <Button
-                                                                    ToolTip="暂停"
-                                                                    Style="{StaticResource SubtleButton}"
-                                                                    FontSize="14"
+                                                                    CommandParameter="{Binding}">
+                                                                <StackPanel Orientation="Horizontal">
+                                                                    <iconPacks:PackIconLucide Kind="Play" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,6,0" />
+                                                                    <TextBlock Text="启动" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" />
+                                                                </StackPanel>
+                                                            </Button>
+                                                            <Button Style="{StaticResource BaseButton}"
+                                                                    MinWidth="72"
+                                                                    ToolTip="暂停这个会话，点「启动」继续"
                                                                     Command="{Binding DataContext.PauseSessionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                                    CommandParameter="{Binding}" >
-<iconPacks:PackIconLucide Kind="Pause" Width="14" Height="14" />
-</Button>
-                                                            <Button
-                                                                    ToolTip="停止"
-                                                                    Style="{StaticResource SubtleButton}"
-                                                                    FontSize="14"
+                                                                    CommandParameter="{Binding}">
+                                                                <StackPanel Orientation="Horizontal">
+                                                                    <iconPacks:PackIconLucide Kind="Pause" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,6,0" />
+                                                                    <TextBlock Text="暂停" VerticalAlignment="Center" />
+                                                                </StackPanel>
+                                                            </Button>
+                                                            <Button Style="{StaticResource BaseButton}"
+                                                                    MinWidth="72"
+                                                                    ToolTip="停止这个会话（断开窗口，任务方案可以重新选择）"
                                                                     Command="{Binding DataContext.StopSessionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                                    CommandParameter="{Binding}" >
-<iconPacks:PackIconLucide Kind="Square" Width="14" Height="14" />
-</Button>
-                                                            <Button
-                                                                    ToolTip="移除"
+                                                                    CommandParameter="{Binding}">
+                                                                <StackPanel Orientation="Horizontal">
+                                                                    <iconPacks:PackIconLucide Kind="Square" Style="{StaticResource IconText}" Width="13" Height="13" Margin="0,0,6,0" />
+                                                                    <TextBlock Text="停止" VerticalAlignment="Center" />
+                                                                </StackPanel>
+                                                            </Button>
+                                                            <Border Width="1" Height="20" Margin="4,0,10,0" Background="{StaticResource RowSeparatorBrush}" />
+                                                            <Button IsEnabled="{Binding HasSelectedTask}"
+                                                                    Click="OpenSessionTaskSettingsButton_Click">
+                                                                <Button.Style>
+                                                                    <Style TargetType="{x:Type Button}" BasedOn="{StaticResource SubtleButton}">
+                                                                        <Setter Property="ToolTip" Value="模式设置：编辑这个会话的配置方案" />
+                                                                        <Style.Triggers>
+                                                                            <Trigger Property="IsEnabled" Value="False">
+                                                                                <Setter Property="ToolTip" Value="先在「任务方案」里选择一个任务" />
+                                                                            </Trigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </Button.Style>
+                                                                <iconPacks:PackIconLucide Kind="SlidersHorizontal" Width="14" Height="14" />
+                                                            </Button>
+                                                            <Button ToolTip="移除这个会话；游戏窗口还开着时，下次检查（2 秒内）会重新添加"
                                                                     Style="{StaticResource SubtleButton}"
-                                                                    FontSize="14"
+                                                                    Foreground="{StaticResource DangerBrush}"
+                                                                    Margin="0"
                                                                     Command="{Binding DataContext.RemoveSelectedSessionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                                    CommandParameter="{Binding}" >
-<iconPacks:PackIconLucide Kind="Trash2" Width="14" Height="14" />
-</Button>
+                                                                    CommandParameter="{Binding}">
+                                                                <iconPacks:PackIconLucide Kind="Trash2" Width="14" Height="14" />
+                                                            </Button>
                                                         </StackPanel>
                                                     </Grid>
                                                 </Border>
@@ -872,35 +968,55 @@
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
 
+                                    <!-- 没有会话：说明会话从哪里来，并给出直达按钮。 -->
                                     <Border Style="{StaticResource FluentCard}"
-                                            MinHeight="180"
+                                            MinHeight="200"
                                             Visibility="{Binding HasNoSessions, Converter={StaticResource BooleanToVisibilityConverter}}">
-                                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="560">
                                             <Border Width="44"
                                                     Height="44"
                                                     Background="#140067C0"
                                                     CornerRadius="10"
                                                     HorizontalAlignment="Center">
-                                                <iconPacks:PackIconLucide Kind="ListChecks"
+                                                <iconPacks:PackIconLucide Kind="AppWindow"
                                                            Style="{StaticResource IconText}" Width="20" Height="20"
                                                            Foreground="{StaticResource AccentBrush}" />
                                             </Border>
-                                            <TextBlock Text="暂无会话"
+                                            <TextBlock Text="还没有会话"
                                                        FontSize="15"
                                                        FontWeight="SemiBold"
                                                        HorizontalAlignment="Center"
                                                        Margin="0,12,0,0" />
-                                            <TextBlock Text="在捕获页面选择窗口并添加后会显示在这里。"
+                                            <TextBlock Text="打开《卡厄思梦境》PC 版，程序检测到游戏窗口后会自动添加会话（每 2 秒检查一次），然后在这里选任务方案并启动。"
                                                        Style="{StaticResource SecondaryText}"
+                                                       TextWrapping="Wrap"
+                                                       TextAlignment="Center"
                                                        HorizontalAlignment="Center"
                                                        Margin="0,5,0,0" />
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0">
+                                                <Button Command="{Binding RefreshTargetsCommand}"
+                                                        Style="{StaticResource BaseButton}">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <iconPacks:PackIconLucide Kind="RefreshCw" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,7,0" />
+                                                        <TextBlock Text="立即检查" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button Command="{Binding NavigateCommand}"
+                                                        CommandParameter="0"
+                                                        Style="{StaticResource BaseButton}"
+                                                        Margin="0">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <iconPacks:PackIconLucide Kind="Crosshair" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,7,0" />
+                                                        <TextBlock Text="去捕获页查看窗口" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
+                                            </StackPanel>
                                         </StackPanel>
                                     </Border>
                                 </Grid>
                             </Grid>
                         </ScrollViewer>
                     </Grid>
-
                     <Grid Visibility="{Binding IsLogsPage, Converter={StaticResource BooleanToVisibilityConverter}}">
                         <Grid Margin="24">
                             <Grid.RowDefinitions>
@@ -910,69 +1026,99 @@
                             </Grid.RowDefinitions>
 
                             <Grid Grid.Row="0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
                                 <StackPanel>
                                     <TextBlock Text="日志" Style="{StaticResource PageTitleText}" />
-                                    <TextBlock Text="查看运行、目标发现和会话操作记录。"
+                                    <TextBlock Text="运行、窗口检查和会话操作记录，新的在上面；这里只保留最近 500 条，完整记录在程序目录的 logs 文件夹。"
                                                Style="{StaticResource SecondaryText}"
+                                               TextWrapping="Wrap"
                                                Margin="0,4,0,0" />
                                 </StackPanel>
-                                <Button Grid.Row="0"
+                                <Button Grid.Column="1"
                                         Command="{Binding ClearLogsCommand}"
                                         Style="{StaticResource BaseButton}"
-                                        HorizontalAlignment="Right"
+                                        ToolTip="清空这里的列表（不删除 logs 文件夹里的日志文件）"
                                         VerticalAlignment="Center"
-                                        Margin="0">
+                                        Margin="16,0,0,0">
                                     <StackPanel Orientation="Horizontal">
                                         <iconPacks:PackIconLucide Kind="Trash2" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,7,0" />
-                                        <TextBlock Text="清空日志" VerticalAlignment="Center" />
+                                        <TextBlock Text="清空列表" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </Button>
                             </Grid>
 
                             <Border Grid.Row="2" Style="{StaticResource FluentCard}" Padding="10">
-                                <ListBox ItemsSource="{Binding Logs}"
-                                         Style="{StaticResource FluentListBox}"
-                                         ItemContainerStyle="{StaticResource FluentListBoxItem}"
-                                         AutomationProperties.AutomationId="LogList">
-                                    <ListBox.ItemTemplate>
-                                        <DataTemplate>
-                                            <Grid Margin="8,6">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="64" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="96" />
-                                                    <ColumnDefinition Width="*" />
-                                                </Grid.ColumnDefinitions>
-                                                <TextBlock Text="{Binding TimestampText}"
-                                                           FontFamily="Consolas"
-                                                           FontSize="12"
-                                                           Foreground="{StaticResource TextTertiaryBrush}" />
-                                                <Border Grid.Column="1"
-                                                        Padding="6,2"
-                                                        Margin="0,0,8,0"
-                                                        Background="{StaticResource AccentSoftBrush}"
-                                                        CornerRadius="4"
-                                                        VerticalAlignment="Top"
-                                                        Visibility="{Binding HasTag, Converter={StaticResource BooleanToVisibilityConverter}}">
-                                                    <TextBlock Text="{Binding TagLabel}"
-                                                               FontSize="10"
+                                <Grid>
+                                    <ListBox ItemsSource="{Binding Logs}"
+                                             Style="{StaticResource FluentListBox}"
+                                             ItemContainerStyle="{StaticResource FluentListBoxItem}"
+                                             AutomationProperties.AutomationId="LogList">
+                                        <ListBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <!-- 时间、来源两列固定宽度；tag 标签放在消息前面，不再把来源列挤歪。 -->
+                                                <Grid Margin="8,5">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="68" />
+                                                        <ColumnDefinition Width="92" />
+                                                        <ColumnDefinition Width="*" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Text="{Binding TimestampText}"
+                                                               FontFamily="Consolas"
+                                                               FontSize="12"
+                                                               Foreground="{StaticResource TextTertiaryBrush}" />
+                                                    <TextBlock Grid.Column="1"
+                                                               Text="{Binding Source}"
+                                                               ToolTip="{Binding Source}"
+                                                               FontSize="12"
                                                                FontWeight="SemiBold"
-                                                               Foreground="{StaticResource AccentBrush}" />
-                                                </Border>
-                                                <TextBlock Grid.Column="2"
-                                                           Text="{Binding Source}"
-                                                           FontSize="12"
-                                                           FontWeight="SemiBold"
-                                                           Foreground="{StaticResource AccentBrush}"
-                                                           TextTrimming="CharacterEllipsis" />
-                                                <TextBlock Grid.Column="3"
-                                                           Text="{Binding Message}"
-                                                           FontSize="12"
-                                                           TextWrapping="Wrap" />
-                                            </Grid>
-                                        </DataTemplate>
-                                    </ListBox.ItemTemplate>
-                                </ListBox>
+                                                               Foreground="{StaticResource AccentBrush}"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               Margin="0,0,8,0" />
+                                                    <DockPanel Grid.Column="2">
+                                                        <Border DockPanel.Dock="Left"
+                                                                Style="{StaticResource BadgeBorder}"
+                                                                Padding="6,1"
+                                                                Margin="0,0,8,0"
+                                                                VerticalAlignment="Top"
+                                                                Visibility="{Binding HasTag, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                            <TextBlock Text="{Binding TagLabel}"
+                                                                       Style="{StaticResource BadgeText}"
+                                                                       FontSize="10" />
+                                                        </Border>
+                                                        <TextBlock Text="{Binding Message}"
+                                                                   FontSize="12"
+                                                                   TextWrapping="Wrap" />
+                                                    </DockPanel>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
+                                    <StackPanel HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                IsHitTestVisible="False">
+                                        <StackPanel.Style>
+                                            <Style TargetType="{x:Type StackPanel}">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Logs.Count}" Value="0">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </StackPanel.Style>
+                                        <TextBlock Text="列表是空的"
+                                                   FontSize="14"
+                                                   FontWeight="SemiBold"
+                                                   HorizontalAlignment="Center" />
+                                        <TextBlock Text="新的窗口检查、会话操作和任务进度会出现在这里。"
+                                                   Style="{StaticResource SecondaryText}"
+                                                   HorizontalAlignment="Center"
+                                                   Margin="0,4,0,0" />
+                                    </StackPanel>
+                                </Grid>
                             </Border>
                         </Grid>
                     </Grid>
@@ -988,7 +1134,7 @@
 
                                 <StackPanel Grid.Row="0">
                                     <TextBlock Text="开发测试" Style="{StaticResource PageTitleText}" />
-                                    <TextBlock Text="截图、坐标网格和图像查找调试工具。"
+                                    <TextBlock Text="截图、坐标、标注、找图和数据采集等调试工具。"
                                                Style="{StaticResource SecondaryText}"
                                                Margin="0,4,0,0" />
                                 </StackPanel>
@@ -1006,6 +1152,8 @@
                                         <Grid>
                                             <Grid.RowDefinitions>
                                                 <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="8" />
+                                                <RowDefinition Height="Auto" />
                                                 <RowDefinition Height="10" />
                                                 <RowDefinition Height="*" />
                                                 <RowDefinition Height="10" />
@@ -1015,7 +1163,7 @@
                                             <StackPanel Grid.Row="0" Orientation="Horizontal">
                                                 <Button Command="{Binding CaptureDeveloperFrameCommand}"
                                                         Style="{StaticResource PrimaryButton}"
-                                                        Margin="0"
+                                                        ToolTip="截取捕获页选中窗口的客户区"
                                                         AutomationProperties.AutomationId="DeveloperCaptureButton">
                                                     <StackPanel Orientation="Horizontal">
                                                         <iconPacks:PackIconLucide Kind="Camera" Style="{StaticResource IconText}" Width="14" Height="14" Foreground="White" Margin="0,0,7,0" />
@@ -1023,8 +1171,19 @@
                                                     </StackPanel>
                                                 </Button>
                                                 <Button Command="{Binding SaveDeveloperFrameCommand}"
-                                                        Style="{StaticResource BaseButton}"
+                                                        IsEnabled="{Binding HasDeveloperPreviewImage}"
                                                         AutomationProperties.AutomationId="DeveloperSaveButton">
+                                                    <Button.Style>
+                                                        <Style TargetType="{x:Type Button}" BasedOn="{StaticResource BaseButton}">
+                                                            <Setter Property="ToolTip" Value="把最近一次截图另存为 PNG" />
+                                                            <Style.Triggers>
+                                                                <Trigger Property="IsEnabled" Value="False">
+                                                                    <Setter Property="ToolTip" Value="还没有截图：先点「截取当前目标」" />
+                                                                </Trigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Button.Style>
+
                                                     <StackPanel Orientation="Horizontal">
                                                         <iconPacks:PackIconLucide Kind="Save" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,7,0" />
                                                         <TextBlock Text="保存截图" VerticalAlignment="Center" />
@@ -1032,6 +1191,7 @@
                                                 </Button>
                                                 <Button Click="DeveloperAnnotationButton_Click"
                                                         Style="{StaticResource BaseButton}"
+                                                        Margin="0"
                                                         ToolTip="打开 1:1 窗口标注截图、图片、决策快照或已保存的标注"
                                                         AutomationProperties.AutomationId="DeveloperAnnotationButton">
                                                     <StackPanel Orientation="Horizontal">
@@ -1039,16 +1199,18 @@
                                                         <TextBlock Text="截图标注" VerticalAlignment="Center" />
                                                     </StackPanel>
                                                 </Button>
-                                                <Border Padding="9,4"
-                                                        Background="#0C000000"
-                                                        CornerRadius="5"
-                                                        VerticalAlignment="Center">
-                                                    <TextBlock Text="相对坐标网格 / 1px 像素参考"
-                                                               Style="{StaticResource CaptionText}" />
-                                                </Border>
                                             </StackPanel>
 
-                                            <Border Grid.Row="2"
+                                            <!-- 截哪个窗口：捕获页选中的那个。 -->
+                                            <TextBlock Grid.Row="2"
+                                                       Style="{StaticResource CaptionText}"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       ToolTip="{Binding DeveloperPreviewTargetText}">
+                                                <Run Text="截图目标：" /><Run Text="{Binding DeveloperPreviewTargetText, Mode=OneWay}" /><Run Text="（在捕获页的窗口列表里切换）" />
+
+                                            </TextBlock>
+
+                                            <Border Grid.Row="4"
                                                     x:Name="DeveloperPreviewSurface"
                                                     AutomationProperties.AutomationId="DeveloperPreviewSurface"
                                                     AutomationProperties.Name="截图预览画布"
@@ -1114,7 +1276,8 @@
                                                                Foreground="#88FFFFFF"
                                                                HorizontalAlignment="Right"
                                                                VerticalAlignment="Top"
-                                                               IsHitTestVisible="False" />
+                                                               IsHitTestVisible="False"
+                                                               Visibility="{Binding HasDeveloperPreviewImage, Converter={StaticResource BooleanToVisibilityConverter}}" />
 
                                                     <StackPanel HorizontalAlignment="Center"
                                                                 VerticalAlignment="Center"
@@ -1135,7 +1298,7 @@
                                                                    FontWeight="SemiBold"
                                                                    HorizontalAlignment="Center"
                                                                    Margin="0,12,0,0" />
-                                                        <TextBlock Text="点击“截取当前目标”获取客户区截图。"
+                                                        <TextBlock Text="点「截取当前目标」截取窗口客户区；没有截图也可以点「截图标注」打开图片文件。"
                                                                    Foreground="#A8FFFFFF"
                                                                    FontSize="12"
                                                                    HorizontalAlignment="Center"
@@ -1160,8 +1323,8 @@
                                                 </Grid>
                                             </Border>
 
-                                            <TextBlock Grid.Row="4"
-                                                       Text="单击画面可在独立窗口中按 1:1 查看；网格用于核对相对坐标，后续模板框和 OCR 区域会叠加在同一画布上。"
+                                            <TextBlock Grid.Row="6"
+                                                       Text="单击画面在 1:1 窗口里查看，可以标注、OCR 和找图；网格每格 40 个预览像素，中心线是画面中点。"
                                                        Style="{StaticResource CaptionText}"
                                                        TextWrapping="Wrap" />
                                         </Grid>
@@ -1171,9 +1334,9 @@
                                         <HeaderedContentControl Header="坐标读取"
                                                                 Style="{StaticResource CardControl}">
                                             <StackPanel>
-                                                <Border Style="{StaticResource SettingRowBorder}">
-                                                    <Grid>
-                                                        <TextBlock Text="目标像素" Style="{StaticResource BodyText}" />
+                                                <Border Style="{StaticResource SettingRowBorder}" MinHeight="44">
+                                                    <Grid VerticalAlignment="Center">
+                                                        <TextBlock Text="目标像素" Style="{StaticResource BodyText}" VerticalAlignment="Center" />
                                                         <TextBlock Text="{Binding DeveloperPointerTargetText}"
                                                                    FontFamily="Consolas"
                                                                    FontWeight="SemiBold"
@@ -1182,9 +1345,9 @@
                                                                    VerticalAlignment="Center" />
                                                     </Grid>
                                                 </Border>
-                                                <Border Style="{StaticResource SettingRowBorder}">
-                                                    <Grid>
-                                                        <TextBlock Text="相对坐标" Style="{StaticResource BodyText}" />
+                                                <Border Style="{StaticResource SettingRowBorder}" MinHeight="44">
+                                                    <Grid VerticalAlignment="Center">
+                                                        <TextBlock Text="相对坐标" Style="{StaticResource BodyText}" VerticalAlignment="Center" />
                                                         <TextBlock Text="{Binding DeveloperPointerRelativeText}"
                                                                    FontFamily="Consolas"
                                                                    FontWeight="SemiBold"
@@ -1193,9 +1356,9 @@
                                                                    VerticalAlignment="Center" />
                                                     </Grid>
                                                 </Border>
-                                                <Border Style="{StaticResource SettingRowBorder}" BorderThickness="0">
-                                                    <Grid>
-                                                        <TextBlock Text="预览像素" Style="{StaticResource BodyText}" />
+                                                <Border Style="{StaticResource SettingRowBorder}" MinHeight="44" BorderThickness="0">
+                                                    <Grid VerticalAlignment="Center">
+                                                        <TextBlock Text="预览像素" Style="{StaticResource BodyText}" VerticalAlignment="Center" />
                                                         <TextBlock Text="{Binding DeveloperPointerSurfaceText}"
                                                                    FontFamily="Consolas"
                                                                    FontWeight="SemiBold"
@@ -1203,15 +1366,24 @@
                                                                    VerticalAlignment="Center" />
                                                     </Grid>
                                                 </Border>
+                                                <TextBlock Text="鼠标移到左边画面上时显示。"
+                                                           Style="{StaticResource CaptionText}"
+                                                           Margin="14,2,14,0" />
                                             </StackPanel>
                                         </HeaderedContentControl>
 
                                         <Border Height="12" />
-<HeaderedContentControl Header="派发样本归档"
-                                                        Style="{StaticResource CardControl}">
+
+                                        <HeaderedContentControl Header="派发样本归档"
+                                                                Style="{StaticResource CardControl}">
                                             <StackPanel>
                                                 <Border Style="{StaticResource SettingRowBorder}">
+                                                    <!-- 两列：说明文字一列、开关一列，开关不会压住文字。 -->
                                                     <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
                                                         <StackPanel Margin="0,0,12,0">
                                                             <TextBlock Text="自动归档" Style="{StaticResource BodyText}" />
                                                             <TextBlock Text="开启后，只保存真正投递给消费者的截图；按 consumerId 分类，每次运行每个消费者只保留 1 张，跨运行累计最多 20 张。"
@@ -1219,9 +1391,9 @@
                                                                        TextWrapping="Wrap"
                                                                        Margin="0,3,0,0" />
                                                         </StackPanel>
-                                                        <ToggleButton IsChecked="{Binding IsFrameSampleArchiveEnabled, Mode=TwoWay}"
+                                                        <ToggleButton Grid.Column="1"
+                                                                      IsChecked="{Binding IsFrameSampleArchiveEnabled, Mode=TwoWay}"
                                                                       Style="{StaticResource SwitchToggle}"
-                                                                      HorizontalAlignment="Right"
                                                                       VerticalAlignment="Center"
                                                                       AutomationProperties.AutomationId="DeveloperFrameSampleAutoToggle" />
                                                     </Grid>
@@ -1230,6 +1402,7 @@
                                                     <StackPanel>
                                                         <TextBlock Text="样本目录" Style="{StaticResource BodyText}" />
                                                         <TextBlock Text="{Binding FrameSampleOutputDirectory}"
+                                                                   ToolTip="{Binding FrameSampleOutputDirectory}"
                                                                    Style="{StaticResource CaptionText}"
                                                                    TextWrapping="Wrap"
                                                                    Margin="0,4,0,8" />
@@ -1250,7 +1423,7 @@
 
                                         <Border Height="12" />
 
-                                        <HeaderedContentControl Header="模板匹配"
+                                        <HeaderedContentControl Header="分支预测数据采集"
                                                                 Style="{StaticResource CardControl}">
                                             <StackPanel>
                                                 <Border Style="{StaticResource SettingRowBorder}">
@@ -1259,49 +1432,96 @@
                                                             <ColumnDefinition Width="*" />
                                                             <ColumnDefinition Width="Auto" />
                                                         </Grid.ColumnDefinitions>
-                                                        <StackPanel Margin="0,0,10,0">
-                                                            <TextBlock Text="模板图片" Style="{StaticResource BodyText}" />
-                                                            <TextBlock Text="{Binding DeveloperTemplatePath, TargetNullValue=尚未选择, FallbackValue=尚未选择}"
-                                                                       Style="{StaticResource CaptionText}"
-                                                                       TextTrimming="CharacterEllipsis"
+                                                        <StackPanel Margin="0,0,12,0">
+                                                            <TextBlock Text="采集分支预测数据" Style="{StaticResource BodyText}" />
+                                                            <TextBlock Text="记录每帧的 OCR 文字、路由、耗时和每次点击，只采集不改变识别和点击。今天之前的文件自动压缩，保留 30 天。"
+                                                                       Style="{StaticResource SecondaryText}"
+                                                                       TextWrapping="Wrap"
                                                                        Margin="0,3,0,0" />
                                                         </StackPanel>
-                                                        <Button Grid.Column="1"
-                                                                Command="{Binding BrowseDeveloperTemplateCommand}"
-                                                                Style="{StaticResource BaseButton}"
-                                                                Content="选择图片"
-                                                                VerticalAlignment="Center" />
+                                                        <ToggleButton Grid.Column="1"
+                                                                      IsChecked="{Binding IsBranchCollectEnabled, Mode=TwoWay}"
+                                                                      Style="{StaticResource SwitchToggle}"
+                                                                      VerticalAlignment="Center"
+                                                                      AutomationProperties.AutomationId="DeveloperBranchCollectToggle" />
                                                     </Grid>
                                                 </Border>
                                                 <Border Style="{StaticResource SettingRowBorder}">
-                                                    <Grid>
-                                                        <TextBlock Text="匹配阈值" Style="{StaticResource BodyText}" />
-                                                        <TextBox Text="{Binding DeveloperTemplateThresholdText, UpdateSourceTrigger=PropertyChanged}"
-                                                                 Style="{StaticResource FluentTextBox}"
-                                                                 Width="92"
-                                                                 HorizontalAlignment="Right"
-                                                                 VerticalAlignment="Center" />
-                                                    </Grid>
+                                                    <StackPanel>
+                                                        <TextBlock Text="{Binding CollectStatusText}"
+                                                                   Style="{StaticResource BodyText}"
+                                                                   TextWrapping="Wrap" />
+                                                        <TextBlock Text="{Binding CollectOutputDirectory}"
+                                                                   ToolTip="{Binding CollectOutputDirectory}"
+                                                                   Style="{StaticResource CaptionText}"
+                                                                   TextWrapping="Wrap"
+                                                                   Margin="0,4,0,8" />
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <Button Command="{Binding OpenCollectFolderCommand}"
+                                                                    Style="{StaticResource BaseButton}"
+                                                                    Content="打开采集目录"
+                                                                    AutomationProperties.AutomationId="DeveloperBranchCollectOpenFolderButton" />
+                                                            <Button Command="{Binding ExportCollectDataCommand}"
+                                                                    Style="{StaticResource BaseButton}"
+                                                                    Margin="0"
+                                                                    Content="导出采集数据"
+                                                                    ToolTip="把采集文件、分支日志和派发样本打包成 diagnostics 目录下的 zip"
+                                                                    AutomationProperties.AutomationId="DeveloperBranchCollectExportButton" />
+                                                        </StackPanel>
+                                                    </StackPanel>
                                                 </Border>
                                                 <Border Style="{StaticResource SettingRowBorder}" BorderThickness="0">
                                                     <StackPanel>
-                                                        <Button Command="{Binding RunDeveloperTemplateMatchCommand}"
-                                                                Style="{StaticResource BaseButton}"
-                                                                HorizontalAlignment="Left"
-                                                                Margin="0,0,0,10"
-                                                                Content="测试匹配" />
-                                                        <TextBlock Text="{Binding DeveloperMatchResultText}"
+                                                        <TextBlock Text="{Binding CollectExportStatusText}"
                                                                    Style="{StaticResource SecondaryText}"
                                                                    TextWrapping="Wrap" />
+                                                        <Button Command="{Binding OpenCollectExportFolderCommand}"
+                                                                Style="{StaticResource BaseButton}"
+                                                                HorizontalAlignment="Left"
+                                                                Margin="0,8,0,0"
+                                                                Content="打开所在目录"
+                                                                Visibility="{Binding HasCollectExport, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                                                AutomationProperties.AutomationId="DeveloperBranchCollectOpenExportButton" />
                                                     </StackPanel>
                                                 </Border>
                                             </StackPanel>
+                                        </HeaderedContentControl>
+
+                                        <Border Height="12" />
+
+                                        <!-- 原「模板匹配」卡片只会回复「后端尚未接入」；真正的找图在 1:1 窗口的「找图」页，这里改为直达入口。 -->
+                                        <HeaderedContentControl Header="找图（模板匹配）"
+                                                                Style="{StaticResource CardControl}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="在 1:1 窗口的「找图」页，用程序特征库、图片文件或最近截图在当前图片上查找，可只在选区内找。"
+                                                           Style="{StaticResource SecondaryText}"
+                                                           TextWrapping="Wrap"
+                                                           VerticalAlignment="Center"
+                                                           Margin="0,0,12,0" />
+                                                <Button Grid.Column="1"
+                                                        Click="DeveloperOpenSearchButton_Click"
+                                                        Style="{StaticResource BaseButton}"
+                                                        Margin="0"
+                                                        VerticalAlignment="Center"
+                                                        ToolTip="打开 1:1 窗口并切到「找图」页"
+                                                        AutomationProperties.AutomationId="DeveloperOpenSearchButton">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <iconPacks:PackIconLucide Kind="ScanSearch" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,7,0" />
+                                                        <TextBlock Text="打开找图" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
+                                            </Grid>
                                         </HeaderedContentControl>
                                     </StackPanel>
                                 </Grid>
                             </Grid>
                         </ScrollViewer>
-                    </Grid>                    <Grid Visibility="{Binding IsSettingsPage, Converter={StaticResource BooleanToVisibilityConverter}}">
+                    </Grid>
+                    <Grid Visibility="{Binding IsSettingsPage, Converter={StaticResource BooleanToVisibilityConverter}}">
                         <ScrollViewer VerticalScrollBarVisibility="Auto"
                                       HorizontalScrollBarVisibility="Disabled">
                             <Grid Margin="24">
@@ -1317,122 +1537,14 @@
 
                                 <StackPanel Grid.Row="0">
                                     <TextBlock Text="设置" Style="{StaticResource PageTitleText}" />
-                                    <TextBlock Text="应用外观、启动行为和运行时选项。"
+                                    <TextBlock Text="捕获方式、交互方式等运行选项。标「暂未生效」的项目还没有接到程序里，改了不会有效果。"
                                                Style="{StaticResource SecondaryText}"
+                                               TextWrapping="Wrap"
                                                Margin="0,4,0,0" />
                                 </StackPanel>
 
+                                <!-- 运行时放最前面：这里是真正生效的设置。 -->
                                 <HeaderedContentControl Grid.Row="2"
-                                                        Header="外观"
-                                                        Style="{StaticResource CardControl}">
-                                    <StackPanel>
-                                        <Border Style="{StaticResource SettingRowBorder}">
-                                            <Grid>
-                                                <StackPanel>
-                                                    <TextBlock Text="应用主题" Style="{StaticResource BodyText}" />
-                                                    <TextBlock Text="浅色主题与 ok-script Fluent 样式保持一致。"
-                                                               Style="{StaticResource SecondaryText}"
-                                                               Margin="0,3,0,0" />
-                                                </StackPanel>
-                                                <StackPanel Orientation="Horizontal"
-                                                            HorizontalAlignment="Right"
-                                                            VerticalAlignment="Center">
-                                                    <RadioButton Content="浅色"
-                                                                 IsChecked="True"
-                                                                 GroupName="AppTheme"
-                                                                 Style="{StaticResource OptionRadioButton}"
-                                                                 Margin="0,0,8,0"
-                                                                 MinWidth="86" />
-                                                    <RadioButton Content="深色"
-                                                                 IsEnabled="False"
-                                                                 GroupName="AppTheme"
-                                                                 Style="{StaticResource OptionRadioButton}"
-                                                                 Margin="0"
-                                                                 MinWidth="86" />
-                                                </StackPanel>
-                                            </Grid>
-                                        </Border>
-                                        <Border Style="{StaticResource SettingRowBorder}" BorderThickness="0">
-                                            <Grid>
-                                                <StackPanel>
-                                                    <TextBlock Text="跟随系统强调色" Style="{StaticResource BodyText}" />
-                                                    <TextBlock Text="保留 Windows 强调色接入位。"
-                                                               Style="{StaticResource SecondaryText}"
-                                                               Margin="0,3,0,0" />
-                                                </StackPanel>
-                                                <ToggleButton IsChecked="True"
-                                                              Style="{StaticResource SwitchToggle}"
-                                                              HorizontalAlignment="Right"
-                                                              VerticalAlignment="Center" />
-                                            </Grid>
-                                        </Border>
-                                    </StackPanel>
-                                </HeaderedContentControl>
-
-                                <HeaderedContentControl Grid.Row="4"
-                                                        Header="启动"
-                                                        Style="{StaticResource CardControl}">
-                                    <StackPanel>
-                                        <Border Style="{StaticResource SettingRowBorder}">
-                                            <Grid>
-                                                <StackPanel>
-                                                    <TextBlock Text="启动时扫描窗口" Style="{StaticResource BodyText}" />
-                                                    <TextBlock Text="应用启动后立即发现可见 Windows 目标。"
-                                                               Style="{StaticResource SecondaryText}"
-                                                               Margin="0,3,0,0" />
-                                                </StackPanel>
-                                                <ToggleButton IsChecked="True"
-                                                              Style="{StaticResource SwitchToggle}"
-                                                              HorizontalAlignment="Right"
-                                                              VerticalAlignment="Center" />
-                                            </Grid>
-                                        </Border>
-                                        <Border Style="{StaticResource SettingRowBorder}">
-                                            <Grid>
-                                                <StackPanel>
-                                                    <TextBlock Text="默认配置" Style="{StaticResource BodyText}" />
-                                                    <TextBlock Text="Windows PC 多会话配置。"
-                                                               Style="{StaticResource SecondaryText}"
-                                                               Margin="0,3,0,0" />
-                                                </StackPanel>
-                                                <Border Width="180"
-                                                        Height="34"
-                                                        HorizontalAlignment="Right"
-                                                        VerticalAlignment="Center"
-                                                        Background="{StaticResource ControlFillBrush}"
-                                                        BorderBrush="{StaticResource ControlBorderBrush}"
-                                                        BorderThickness="1"
-                                                        CornerRadius="5"
-                                                        Padding="11,0">
-                                                    <Grid>
-                                                        <TextBlock Text="Windows PC"
-                                                                   VerticalAlignment="Center" />
-                                                        <iconPacks:PackIconLucide Kind="ChevronDown"
-                                                                   Style="{StaticResource IconText}" Width="11" Height="11"
-                                                                   HorizontalAlignment="Right"
-                                                                   Foreground="{StaticResource TextSecondaryBrush}" />
-                                                    </Grid>
-                                                </Border>
-                                            </Grid>
-                                        </Border>
-                                        <Border Style="{StaticResource SettingRowBorder}" BorderThickness="0">
-                                            <Grid>
-                                                <StackPanel>
-                                                    <TextBlock Text="恢复上次会话" Style="{StaticResource BodyText}" />
-                                                    <TextBlock Text="后续运行时启用。"
-                                                               Style="{StaticResource SecondaryText}"
-                                                               Margin="0,3,0,0" />
-                                                </StackPanel>
-                                                <ToggleButton IsEnabled="False"
-                                                              Style="{StaticResource SwitchToggle}"
-                                                              HorizontalAlignment="Right"
-                                                              VerticalAlignment="Center" />
-                                            </Grid>
-                                        </Border>
-                                    </StackPanel>
-                                </HeaderedContentControl>
-
-                                <HeaderedContentControl Grid.Row="6"
                                                         Header="运行时"
                                                         Style="{StaticResource CardControl}">
                                     <StackPanel>
@@ -1444,26 +1556,19 @@
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Margin="0,0,18,0">
                                                     <TextBlock Text="当前目标类型" Style="{StaticResource BodyText}" />
-                                                    <TextBlock Text="捕获与交互选项按当前目标类型切换。"
+                                                    <TextBlock Text="在捕获页「游戏窗口」上方切换；下面的捕获与交互选项随它变化。"
                                                                Style="{StaticResource SecondaryText}"
+                                                               TextWrapping="Wrap"
                                                                Margin="0,3,0,0" />
                                                 </StackPanel>
-                                                <Border Grid.Column="1"
-                                                        Padding="10,4"
-                                                        Background="#160067C0"
-                                                        CornerRadius="5"
-                                                        HorizontalAlignment="Right"
-                                                        VerticalAlignment="Center">
-                                                    <TextBlock Text="{Binding SelectedTargetProfileLabel}"
-                                                               FontSize="11"
-                                                               FontWeight="SemiBold"
-                                                               Foreground="{StaticResource AccentBrush}" />
+                                                <Border Grid.Column="1" Style="{StaticResource BadgeBorder}" Padding="10,4">
+                                                    <TextBlock Text="{Binding SelectedTargetProfileLabel}" Style="{StaticResource BadgeText}" />
                                                 </Border>
                                             </Grid>
                                         </Border>
 
                                         <Border Style="{StaticResource SettingRowBorder}"
-                                                Visibility="{Binding IsPcTargetProfile, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                Visibility="{Binding ShowsPcRuntimeOptions, Converter={StaticResource BooleanToVisibilityConverter}}">
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*" />
@@ -1471,15 +1576,13 @@
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Margin="0,0,18,0">
                                                     <TextBlock Text="捕获方式" Style="{StaticResource BodyText}" />
-                                                    <TextBlock Text="自动优先使用 WGC；WGC 不可用时回退到 PrintWindow 或 BitBlt。"
+                                                    <TextBlock Text="自动优先使用 WGC；WGC 不可用时回退到 PrintWindow 或 BitBlt。下次启动会话时生效，运行中的会话不变。"
                                                                Style="{StaticResource SecondaryText}"
                                                                Margin="0,3,0,0"
-                                                               TextWrapping="Wrap"
-                                                               MaxWidth="460" />
+                                                               TextWrapping="Wrap" />
                                                 </StackPanel>
                                                 <StackPanel Grid.Column="1"
                                                             Orientation="Horizontal"
-                                                            HorizontalAlignment="Right"
                                                             VerticalAlignment="Center">
                                                     <RadioButton Content="自动"
                                                                  GroupName="CaptureBackendPreference"
@@ -1510,8 +1613,7 @@
                                         </Border>
 
                                         <Border Style="{StaticResource SettingRowBorder}"
-                                                BorderThickness="0"
-                                                Visibility="{Binding IsPcTargetProfile, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                Visibility="{Binding ShowsPcRuntimeOptions, Converter={StaticResource BooleanToVisibilityConverter}}">
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*" />
@@ -1519,15 +1621,13 @@
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Margin="0,0,18,0">
                                                     <TextBlock Text="交互方式" Style="{StaticResource BodyText}" />
-                                                    <TextBlock Text="自动优先使用后台消息，必要时降级到前台输入。"
+                                                    <TextBlock Text="自动优先使用后台消息，必要时降级到前台输入。下次启动会话时生效。"
                                                                Style="{StaticResource SecondaryText}"
                                                                Margin="0,3,0,0"
-                                                               TextWrapping="Wrap"
-                                                               MaxWidth="460" />
+                                                               TextWrapping="Wrap" />
                                                 </StackPanel>
                                                 <StackPanel Grid.Column="1"
                                                             Orientation="Horizontal"
-                                                            HorizontalAlignment="Right"
                                                             VerticalAlignment="Center">
                                                     <RadioButton Content="自动"
                                                                  GroupName="InputBackendPreference"
@@ -1571,16 +1671,8 @@
                                                                Margin="0,3,0,0"
                                                                TextWrapping="Wrap" />
                                                 </StackPanel>
-                                                <Border Grid.Column="1"
-                                                        Padding="10,4"
-                                                        Background="#160067C0"
-                                                        CornerRadius="5"
-                                                        HorizontalAlignment="Right"
-                                                        VerticalAlignment="Center">
-                                                    <TextBlock Text="自动"
-                                                               FontSize="11"
-                                                               FontWeight="SemiBold"
-                                                               Foreground="{StaticResource AccentBrush}" />
+                                                <Border Grid.Column="1" Style="{StaticResource BadgeBorder}" Padding="10,4">
+                                                    <TextBlock Text="自动" Style="{StaticResource BadgeText}" />
                                                 </Border>
                                             </Grid>
                                         </Border>
@@ -1591,36 +1683,193 @@
                                                     <ColumnDefinition Width="*" />
                                                     <ColumnDefinition Width="180" />
                                                 </Grid.ColumnDefinitions>
-                                                <StackPanel>
-                                                    <TextBlock Text="并行会话上限" Style="{StaticResource BodyText}" />
-                                                    <TextBlock Text="当前原型允许多个 Windows 会话并行。"
+                                                <StackPanel Margin="0,0,18,0">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="并行会话上限" Style="{StaticResource BodyText}" VerticalAlignment="Center" />
+                                                        <Border Style="{StaticResource NotYetEffectiveBadge}">
+                                                            <TextBlock Text="暂未生效" Style="{StaticResource MutedBadgeText}" />
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <TextBlock Text="目前不限制数量：每个检测到的游戏窗口一个会话。"
                                                                Style="{StaticResource SecondaryText}"
+                                                               TextWrapping="Wrap"
                                                                Margin="0,3,0,0" />
                                                 </StackPanel>
                                                 <TextBox Grid.Column="1"
                                                          Text="4"
+                                                         IsEnabled="False"
+                                                         ToolTip="暂未生效：这个数字目前不起作用"
                                                          Style="{StaticResource FluentTextBox}"
                                                          VerticalAlignment="Center" />
                                             </Grid>
                                         </Border>
                                         <Border Style="{StaticResource SettingRowBorder}" BorderThickness="0">
                                             <Grid>
-                                                <StackPanel>
-                                                    <TextBlock Text="运行时后端" Style="{StaticResource BodyText}" />
-                                                    <TextBlock Text="C#/.NET 9 · WPF · Windows target discovery"
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Margin="0,0,18,0">
+                                                    <TextBlock Text="运行环境" Style="{StaticResource BodyText}" />
+                                                    <TextBlock Text="C# / .NET 9 · WPF · Windows 窗口目标"
                                                                Style="{StaticResource SecondaryText}"
                                                                Margin="0,3,0,0" />
                                                 </StackPanel>
-                                                <Border Padding="9,4"
-                                                        Background="#160067C0"
-                                                        CornerRadius="5"
-                                                        HorizontalAlignment="Right"
-                                                        VerticalAlignment="Center">
-                                                    <TextBlock Text="READY"
-                                                               FontSize="11"
-                                                               FontWeight="SemiBold"
-                                                               Foreground="{StaticResource AccentBrush}" />
-                                                </Border>
+                                            </Grid>
+                                        </Border>
+                                    </StackPanel>
+                                </HeaderedContentControl>
+
+                                <HeaderedContentControl Grid.Row="4"
+                                                        Header="启动"
+                                                        Style="{StaticResource CardControl}">
+                                    <StackPanel>
+                                        <Border Style="{StaticResource SettingRowBorder}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Margin="0,0,18,0">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="启动时检查游戏窗口" Style="{StaticResource BodyText}" VerticalAlignment="Center" />
+                                                        <Border Style="{StaticResource MutedBadgeBorder}" Margin="8,0,0,0">
+                                                            <TextBlock Text="始终开启" Style="{StaticResource MutedBadgeText}" />
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <TextBlock Text="程序启动后立即检查一次，之后每 2 秒检查一次；检测到的窗口自动添加为会话。不能关闭。"
+                                                               Style="{StaticResource SecondaryText}"
+                                                               TextWrapping="Wrap"
+                                                               Margin="0,3,0,0" />
+                                                </StackPanel>
+                                                <ToggleButton Grid.Column="1"
+                                                              IsChecked="True"
+                                                              IsEnabled="False"
+                                                              ToolTip="始终开启，不能关闭"
+                                                              Style="{StaticResource SwitchToggle}"
+                                                              VerticalAlignment="Center" />
+                                            </Grid>
+                                        </Border>
+                                        <Border Style="{StaticResource SettingRowBorder}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Margin="0,0,18,0">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="默认配置" Style="{StaticResource BodyText}" VerticalAlignment="Center" />
+                                                        <Border Style="{StaticResource NotYetEffectiveBadge}">
+                                                            <TextBlock Text="暂未生效" Style="{StaticResource MutedBadgeText}" />
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <TextBlock Text="新会话默认用的配置目前不能在这里选；每个会话在任务页单独选配置方案。"
+                                                               Style="{StaticResource SecondaryText}"
+                                                               TextWrapping="Wrap"
+                                                               Margin="0,3,0,0" />
+                                                </StackPanel>
+                                                <ComboBox Grid.Column="1"
+                                                          Width="180"
+                                                          IsEnabled="False"
+                                                          SelectedIndex="0"
+                                                          ToolTip="暂未生效"
+                                                          VerticalAlignment="Center">
+                                                    <ComboBoxItem Content="Windows PC" />
+                                                </ComboBox>
+                                            </Grid>
+                                        </Border>
+                                        <Border Style="{StaticResource SettingRowBorder}" BorderThickness="0">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Margin="0,0,18,0">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="恢复上次会话" Style="{StaticResource BodyText}" VerticalAlignment="Center" />
+                                                        <Border Style="{StaticResource NotYetEffectiveBadge}">
+                                                            <TextBlock Text="暂未生效" Style="{StaticResource MutedBadgeText}" />
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <TextBlock Text="现在每个会话的任务方案和配置方案会按会话编号（WIN-01 等）自动记住，不需要这个开关。"
+                                                               Style="{StaticResource SecondaryText}"
+                                                               TextWrapping="Wrap"
+                                                               Margin="0,3,0,0" />
+                                                </StackPanel>
+                                                <ToggleButton Grid.Column="1"
+                                                              IsEnabled="False"
+                                                              ToolTip="暂未生效"
+                                                              Style="{StaticResource SwitchToggle}"
+                                                              VerticalAlignment="Center" />
+                                            </Grid>
+                                        </Border>
+                                    </StackPanel>
+                                </HeaderedContentControl>
+
+                                <HeaderedContentControl Grid.Row="6"
+                                                        Header="外观"
+                                                        Style="{StaticResource CardControl}">
+                                    <StackPanel>
+                                        <Border Style="{StaticResource SettingRowBorder}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Margin="0,0,18,0">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="应用主题" Style="{StaticResource BodyText}" VerticalAlignment="Center" />
+                                                        <Border Style="{StaticResource NotYetEffectiveBadge}">
+                                                            <TextBlock Text="暂未生效" Style="{StaticResource MutedBadgeText}" />
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <TextBlock Text="目前只有浅色主题。"
+                                                               Style="{StaticResource SecondaryText}"
+                                                               Margin="0,3,0,0" />
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="1"
+                                                            Orientation="Horizontal"
+                                                            VerticalAlignment="Center"
+                                                            IsEnabled="False">
+                                                    <RadioButton Content="浅色"
+                                                                 IsChecked="True"
+                                                                 GroupName="AppTheme"
+                                                                 Style="{StaticResource OptionRadioButton}"
+                                                                 Height="32"
+                                                                 Margin="0,0,6,0"
+                                                                 MinWidth="70" />
+                                                    <RadioButton Content="深色"
+                                                                 GroupName="AppTheme"
+                                                                 Style="{StaticResource OptionRadioButton}"
+                                                                 Height="32"
+                                                                 Margin="0"
+                                                                 MinWidth="70" />
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                        <Border Style="{StaticResource SettingRowBorder}" BorderThickness="0">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Margin="0,0,18,0">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="跟随系统强调色" Style="{StaticResource BodyText}" VerticalAlignment="Center" />
+                                                        <Border Style="{StaticResource NotYetEffectiveBadge}">
+                                                            <TextBlock Text="暂未生效" Style="{StaticResource MutedBadgeText}" />
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <TextBlock Text="目前固定使用蓝色强调色。"
+                                                               Style="{StaticResource SecondaryText}"
+                                                               Margin="0,3,0,0" />
+                                                </StackPanel>
+                                                <ToggleButton Grid.Column="1"
+                                                              IsChecked="False"
+                                                              IsEnabled="False"
+                                                              ToolTip="暂未生效"
+                                                              Style="{StaticResource SwitchToggle}"
+                                                              VerticalAlignment="Center" />
                                             </Grid>
                                         </Border>
                                     </StackPanel>
@@ -1628,7 +1877,6 @@
                             </Grid>
                         </ScrollViewer>
                     </Grid>
-
                     <Grid Visibility="{Binding IsAboutPage, Converter={StaticResource BooleanToVisibilityConverter}}">
                         <ScrollViewer VerticalScrollBarVisibility="Auto"
                                       HorizontalScrollBarVisibility="Disabled">
@@ -1675,6 +1923,8 @@
                                                        Style="{StaticResource BodyText}"
                                                        TextWrapping="Wrap"
                                                        MaxWidth="780"
+                                                       HorizontalAlignment="Left"
+                                                       LineHeight="20"
                                                        Margin="0,14,0,0" />
                                             <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
                                                 <Border Padding="9,4" Background="#120067C0" CornerRadius="5" Margin="0,0,8,0">

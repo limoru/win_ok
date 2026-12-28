@@ -62,9 +62,10 @@ public sealed partial class ChaosModeTask
     private static readonly RelativeRegion RemoveButtonStateRegion = new(0.86, 0.88, 1.0, 0.99);
     private static readonly FeatureScaleRange RemoveButtonStateScales = new(0.90, 1.10, 0.05);
 
-    // Python handle_card_reward (utils.py:2352)：卡牌奖励页面。target 卡直接拿；本局第一个节点之前按
-    // ⚙「刷初始卡牌」刷（没刷到就退出重开）；否则按卡牌奖励优先级选，没命中时等刷新计数、刷新或跳过。
-    // C# 另外处理「获得卡牌」弹窗（Python 没有这个分支）。
+    // Python handle_card_reward (utils.py:2352)：卡牌奖励页面。target 卡直接拿；否则按卡牌奖励优先级选，
+    // 没命中时等刷新计数、刷新或跳过。C# 另外处理「获得卡牌」弹窗（Python 没有这个分支）。
+    // 有意差异（用户 12/28 决定）：Python 2376-2399 的 ⚙「刷初始卡牌」分支（第一个节点之前只认这张卡、
+    // 没刷到就退出重开）随该设置一起删除，行为等于 Python 该设置留空时。
     private static async ValueTask<bool> HandleCardRewardAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
@@ -135,36 +136,6 @@ public sealed partial class ChaosModeTask
         }
 
         var priority = GetCardRewardPriority(page);
-
-        // Python 2376-2399：⚙「刷初始卡牌」非空且本局还在第一个节点之前，只认这张卡（包含即可，
-        // 不看编辑距离）；没刷到就点右上角菜单，由逃脱页面（#79 handle_escape）退出重开。
-        var initialCardName = GetInitialCardName(page);
-        if (!isGetCardPage && initialCardName.Length > 0 && IsInitialNode(page))
-        {
-            page.State.ResetCardRewardRetry();
-            var initialCard = cards.FirstOrDefault(card =>
-                card.Name.Contains(initialCardName, StringComparison.Ordinal));
-            if (initialCard is not null)
-            {
-                page.Context.LogInfo($"刷初始卡牌命中「{initialCardName}」，点击该卡牌", "activity");
-                await ClickPointAsync(
-                        page,
-                        new RelativePoint(initialCard.X, initialCard.Y),
-                        $"刷初始卡牌「{initialCard.Name}」",
-                        cancellationToken)
-                    .ConfigureAwait(false);
-                return true;
-            }
-
-            page.Context.LogInfo($"刷初始卡牌未找到「{initialCardName}」，点击ESC重新开始", "activity");
-            // C# 的逃脱页只有收到逃脱指令才点「逃脱」，否则点「取消」返回，所以这里先下发指令。
-            page.Commands.Dispatch(new EscapeCommand(
-                $"刷初始卡牌未找到「{initialCardName}」",
-                DateTimeOffset.Now));
-            await ClickPointAsync(page, EscapeMenuPoint, "刷初始卡牌未命中，打开菜单重新开始", cancellationToken)
-                .ConfigureAwait(false);
-            return true;
-        }
 
         if (priority.All(string.IsNullOrWhiteSpace) && !isGetCardPage)
         {
@@ -484,12 +455,10 @@ public sealed partial class ChaosModeTask
             }
         }
 
-        // Python 6416-6426：奖励优先级 =「刷初始卡牌」+ 卡牌奖励优先级（C#「奖励页卡牌列表」），
-        // 但「能不能刷新」只看卡牌奖励优先级本身有没有非空项。
+        // Python 6416-6426：奖励优先级 = 卡牌奖励优先级（C#「奖励页卡牌列表」；Python 的「刷初始卡牌」
+        // 置顶已随该设置删除），有非空项才会刷新。
         var rewardPriority = GetCardRewardPriority(page);
-        var hasRewardPriority = page.Context.Config
-            .GetStringList(ChaosModeConfigSchema.RewardPageCardListKey)
-            .Any(name => !string.IsNullOrWhiteSpace(name));
+        var hasRewardPriority = rewardPriority.Any(name => !string.IsNullOrWhiteSpace(name));
         // A card the season flow just picked (its OCR name was recorded there) is a season card
         // even if its name does not start with 记忆. 通用奖励 never comes through that path.
         var seasonCardName = page.State.SnowSelectedMemoryName;
@@ -2368,11 +2337,10 @@ public sealed partial class ChaosModeTask
             : ShopRemovalBaseCost + (ShopRemovalCostStep * Math.Max(0, shopRemovedCardCount));
 
     // Python _get_card_reward_priority (utils.py:105)：卡牌奖励优先级（Python「卡牌奖励优先级」=
-    // C#「奖励页卡牌列表」），⚙「刷初始卡牌」非空时置顶。卡牌奖励、卡牌分配、商店卡牌共用。
+    // C#「奖励页卡牌列表」）。卡牌奖励、卡牌分配、商店卡牌共用。Python 在「刷初始卡牌」非空时把它置顶，
+    // 该设置已删除（用户 12/28），这里只剩列表本身。
     private static IReadOnlyList<string> GetCardRewardPriority(ChaosModePage page)
-        => ChaosCardFlowLogic.BuildCardRewardPriority(
-            page.Context.Config.GetStringList(ChaosModeConfigSchema.RewardPageCardListKey),
-            GetInitialCardName(page));
+        => page.Context.Config.GetStringList(ChaosModeConfigSchema.RewardPageCardListKey);
 
     private static void RecordNeutralCard(ChaosModePage page)
     {

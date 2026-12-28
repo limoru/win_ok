@@ -136,7 +136,66 @@ public sealed partial class ChaosModeTask
         => lease.Sequence > afterSequence && lease.CapturedAt >= notBefore;
 
     /// <summary>
+    /// 「点击后自适应等待」的最短等待：设定值 × 0.35，但不少于 200 ms、不超过设定值。
+    /// 默认 800 ms 时为 280 ms。
+    /// </summary>
+    private const double AdaptiveSettleMinimumFraction = 0.35;
+
+    private static readonly TimeSpan AdaptiveSettleMinimumFloor = TimeSpan.FromMilliseconds(200);
+
+    /// <summary>
+    /// 最短等待之后主动拍帧的间隔（上一次开始拍到下一次开始拍）。一次抓帧通常 50–150 ms，
+    /// 抓帧比这更慢时就是一张接一张地拍。
+    /// </summary>
+    private static readonly TimeSpan AdaptiveSettlePollInterval = TimeSpan.FromMilliseconds(90);
+
+    /// <summary>
+    /// 「页面已经变了」：轮询帧与上一张决策帧的整屏差异（64x36 灰度签名的平均绝对亮度差，
+    /// 与 <see cref="FrameReuseMaeThreshold"/> 同一量纲）必须大于这个值。那次标定里同页相邻帧
+    /// p50 为 5.2、切页 p50 为 42.3；差异达不到 8 的切页只是等满设定值，不会提前。
+    /// 点击没反应、游戏还没响应时画面和决策帧几乎一样，达不到这个值。
+    /// </summary>
+    private const double AdaptiveSettlePageChangedMae = 8.0;
+
+    /// <summary>
+    /// 「画面停下来了」：轮询帧与前一张轮询帧（相隔约 90 ms）的整屏差异必须小于这个值。
+    /// 远低于同页相邻帧的 p50 5.2：切页动画还在播、或页面自带动画时达不到，等满设定值。
+    /// </summary>
+    private const double AdaptiveSettleStillMae = 2.5;
+
+    /// <summary>
+    /// 上一张用来做决策的帧的签名。稳定模式的自适应等待用它判断点击之后页面是否已经变了。
+    /// </summary>
+    private FrameSignature? _lastDecisionSignature;
+
+    /// <summary>上一次 <see cref="AcquireStableFrameAsync"/> 是否在设定值之前就用自适应等待拿到了帧。</summary>
+    private bool _lastStableFrameWasEarly;
+
+    /// <summary>
+    /// 「点击后自适应等待」开关。生产上下文带 schema，取 schema 默认值（开启）；测试替身不带
+    /// schema，兜底值 false 让已有的稳定模式测试保持固定等待。
+    /// </summary>
+    internal static bool IsAdaptiveSettleEnabled(TaskContext context)
+        => context.GetTaskConfig(ChaosModeConfigSchema.StableAdaptiveSettleKey, false);
+
+    internal static TimeSpan GetAdaptiveSettleMinimum(TimeSpan settle)
+        => TimeSpan.FromMilliseconds(Math.Clamp(
+            settle.TotalMilliseconds * AdaptiveSettleMinimumFraction,
+            Math.Min(AdaptiveSettleMinimumFloor.TotalMilliseconds, settle.TotalMilliseconds),
+            settle.TotalMilliseconds));
+
+    /// <summary>
+    /// 自适应等待提前做决策的条件：与上一张决策帧明显不同（页面已经变了），并且与前一张轮询帧
+    /// 几乎相同（画面停下来了）。任一差异算不出来（NaN）都不提前。
+    /// </summary>
+    internal static bool IsSettledPageChange(double changeFromDecision, double changeFromPreviousPoll)
+        => changeFromDecision > AdaptiveSettlePageChangedMae
+           && changeFromPreviousPoll < AdaptiveSettleStillMae;
+
+    /// <summary>
     /// 稳定模式取帧：先等到"最后一次输入 + 等待时间"，再主动抓帧；抓到的帧不合格就丢掉重拍。
+    /// 开启「点击后自适应等待」时，等满最短等待后先轮询拍帧，页面已切换并停稳就提前用那一帧
+    /// （见 <see cref="TryAcquireSettledFrameEarlyAsync"/>），否则仍等满设定值。
     /// 帧源不支持主动抓帧时，改为等待后台抓帧循环产出合格的新帧，超时抛
     /// <see cref="TimeoutException"/>，由调用方跳过这一轮（不会退回去用旧帧）。
     /// </summary>
@@ -144,24 +203,29 @@ public sealed partial class ChaosModeTask
         TaskContext context,
         CancellationToken cancellationToken)
     {
+        _lastStableFrameWasEarly = false;
         var lastInput = context.LastInputCompletedAt;
+        var settle = GetStableSettleDelay(context);
         var notBefore = lastInput == DateTimeOffset.MinValue
             ? DateTimeOffset.MinValue
-            : lastInput + GetStableSettleDelay(context);
-        // Task.Delay 按系统计时器精度唤醒，可能比 DateTimeOffset.Now 早几毫秒；循环到确实过了
-        // 等待结束时间再抓帧，否则这次抓帧会因为"开始得太早"被拒绝，白白多抓一帧。
-        while (true)
+            : lastInput + settle;
+        if (lastInput != DateTimeOffset.MinValue && IsAdaptiveSettleEnabled(context))
         {
-            var wait = notBefore - DateTimeOffset.Now;
-            if (wait <= TimeSpan.Zero)
-            {
-                break;
-            }
-
-            await context
-                .SleepAsync(wait < TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : wait, cancellationToken)
+            var early = await TryAcquireSettledFrameEarlyAsync(
+                    context,
+                    lastInput,
+                    settle,
+                    notBefore,
+                    cancellationToken)
                 .ConfigureAwait(false);
+            if (early is not null)
+            {
+                _lastStableFrameWasEarly = true;
+                return early;
+            }
         }
+
+        await SleepUntilAsync(context, notBefore, cancellationToken).ConfigureAwait(false);
 
         var afterSequence = Volatile.Read(ref _lastSequence);
         for (var attempt = 0; attempt < StableCaptureAttempts; attempt++)
@@ -209,6 +273,122 @@ public sealed partial class ChaosModeTask
     }
 
     /// <summary>
+    /// 等到 <paramref name="deadline"/>。Task.Delay 按系统计时器精度唤醒，可能比
+    /// DateTimeOffset.Now 早几毫秒；循环到确实过了结束时间再返回，否则之后的抓帧会因为
+    /// "开始得太早"被拒绝，白白多抓一帧。
+    /// </summary>
+    private static async ValueTask SleepUntilAsync(
+        TaskContext context,
+        DateTimeOffset deadline,
+        CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var wait = deadline - DateTimeOffset.Now;
+            if (wait <= TimeSpan.Zero)
+            {
+                return;
+            }
+
+            await context
+                .SleepAsync(wait < TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : wait, cancellationToken)
+                .ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// 点击后自适应等待：等满最短等待（<see cref="GetAdaptiveSettleMinimum"/>）后，每隔约
+    /// <see cref="AdaptiveSettlePollInterval"/> 主动拍一帧，只有这一帧与上一张决策帧明显不同、
+    /// 并且与前一张轮询帧几乎相同（<see cref="IsSettledPageChange"/>）时才返回它，提前做决策。
+    /// 返回 null 表示没有提前：画面没变（点击没反应、游戏还没响应）、画面一直在动、离设定值
+    /// 已经不到一个轮询间隔、没有决策帧可比，或帧源不支持主动拍帧；调用方照原逻辑等满设定值。
+    /// 轮询帧都在最短等待之后才开始拍，并且一帧比一帧新。
+    /// </summary>
+    private async ValueTask<FrameLease?> TryAcquireSettledFrameEarlyAsync(
+        TaskContext context,
+        DateTimeOffset lastInput,
+        TimeSpan settle,
+        DateTimeOffset notBefore,
+        CancellationToken cancellationToken)
+    {
+        var decision = _lastDecisionSignature;
+        if (decision is null || context.Frames is not IFrameSourceCaptureNow)
+        {
+            return null;
+        }
+
+        var earliest = lastInput + GetAdaptiveSettleMinimum(settle);
+        if (earliest + AdaptiveSettlePollInterval > notBefore)
+        {
+            return null;
+        }
+
+        await SleepUntilAsync(context, earliest, cancellationToken).ConfigureAwait(false);
+        var afterSequence = Volatile.Read(ref _lastSequence);
+        FrameSignature? previousPoll = null;
+        var polls = 0;
+        while (true)
+        {
+            var pollStarted = DateTimeOffset.Now;
+            // 剩下的时间不够再拍一帧并比较时，交给原逻辑等满设定值。
+            if (pollStarted + AdaptiveSettlePollInterval > notBefore)
+            {
+                LogAdaptiveSettleFallback(context, polls, previousPoll, decision);
+                return null;
+            }
+
+            var captured = await context
+                .CaptureFrameNowAsync(FrameNowTimeout, cancellationToken)
+                .ConfigureAwait(false);
+            if (captured is null)
+            {
+                // 帧源不能主动拍帧（或这次没拍到）：保持原行为。
+                return null;
+            }
+
+            polls++;
+            if (captured is IBgraFrameLease bgra && IsStableFrame(captured, afterSequence, earliest))
+            {
+                var signature = FrameSignature.Compute(bgra.Frame);
+                var changeFromDecision = signature.MeanAbsoluteDifference(decision);
+                var changeFromPrevious = signature.MeanAbsoluteDifference(previousPoll);
+                if (IsSettledPageChange(changeFromDecision, changeFromPrevious))
+                {
+                    context.LogDebug(
+                        $"[stable] 点击后 {(captured.CapturedAt - lastInput).TotalMilliseconds:0} ms 画面已切换并停稳"
+                        + $"（与决策帧差异 {changeFromDecision:0.0} > {AdaptiveSettlePageChangedMae:0.0}，"
+                        + $"与前一张轮询帧差异 {changeFromPrevious:0.0} < {AdaptiveSettleStillMae:0.0}），"
+                        + $"不等满 {settle.TotalMilliseconds:0} ms，用帧 #{captured.Sequence} 判断。");
+                    return captured;
+                }
+
+                previousPoll = signature;
+                afterSequence = captured.Sequence;
+            }
+
+            captured.Dispose();
+            await SleepUntilAsync(context, pollStarted + AdaptiveSettlePollInterval, cancellationToken)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private static void LogAdaptiveSettleFallback(
+        TaskContext context,
+        int polls,
+        FrameSignature? lastPoll,
+        FrameSignature decision)
+    {
+        if (polls == 0)
+        {
+            return;
+        }
+
+        var change = lastPoll?.MeanAbsoluteDifference(decision) ?? double.NaN;
+        context.LogDebug(
+            $"[stable] 自适应等待轮询 {polls} 帧没有等到切换并停稳的画面（最后一帧与决策帧差异 {change:0.0}），等满设定值。");
+    }
+
+    /// <summary>
     /// Highest frame sequence that reached a consumer but was withheld by the action
     /// boundary. Tests and diagnostics use this instead of parsing log text.
     /// </summary>
@@ -220,6 +400,7 @@ public sealed partial class ChaosModeTask
         CancellationToken cancellationToken)
     {
         Interlocked.CompareExchange(ref _runStartedTimestamp, Stopwatch.GetTimestamp(), 0);
+        _collect.EnsureRun(context, ocr);
         var runStarted = Stopwatch.GetTimestamp();
         FrameLease? frameLease = null;
         var ownershipTransferred = false;
@@ -228,9 +409,13 @@ public sealed partial class ChaosModeTask
         if (stableMode && !_stableModeLogged)
         {
             _stableModeLogged = true;
+            var settle = GetStableSettleDelay(context);
+            var adaptive = IsAdaptiveSettleEnabled(context)
+                ? $"（自适应等待：画面切换并停稳后最早 {GetAdaptiveSettleMinimum(settle).TotalMilliseconds:0} ms 起提前判断）"
+                : string.Empty;
             context.LogInfo(
                 $"[stable] 稳定模式已开启：每帧整屏识别，不复用识别结果、不做局部探测；"
-                + $"每次输入后等待 {GetStableSettleDelay(context).TotalMilliseconds:0} ms，再用之后才开始拍的新画面判断。",
+                + $"每次输入后等待 {settle.TotalMilliseconds:0} ms{adaptive}，再用之后才开始拍的新画面判断。",
                 "analysis");
         }
 
@@ -260,7 +445,7 @@ public sealed partial class ChaosModeTask
                 {
                     frameLease = await AcquireStableFrameAsync(context, cancellationToken)
                         .ConfigureAwait(false);
-                    frameSource = "stable";
+                    frameSource = _lastStableFrameWasEarly ? "stable-early" : "stable";
                 }
                 else
                 {
@@ -352,9 +537,10 @@ public sealed partial class ChaosModeTask
 
             // Measure the screen change before OCR: an unchanged screen can reuse the previous
             // recognition instead of paying for another full-frame OCR (~0.5-1.4 s each).
-            var frameChange = FrameTraceWriter.Measure(
-                context.SessionId,
-                FrameSignature.Compute(bgraFrameLease.Frame));
+            var frameSignature = FrameSignature.Compute(bgraFrameLease.Frame);
+            // 稳定模式的自适应等待拿下一张帧和这张决策帧比较，判断点击之后页面是否已经变了。
+            _lastDecisionSignature = frameSignature;
+            var frameChange = FrameTraceWriter.Measure(context.SessionId, frameSignature);
             var reusedRecognition = _reusableRecognition;
             // A handler that missed something asked for a fresh look: drop the cached result
             // instead of serving it again on the next (unchanged) frame.
@@ -387,10 +573,13 @@ public sealed partial class ChaosModeTask
             var ocrStarted = Stopwatch.GetTimestamp();
             var usedRegionProbe = false;
             var probeMissRounds = GetConfirmationProbeMissRounds(context);
+            // 分支预测数据采集：本帧识别结果的来源（frame 记录的 src），只记录不参与判断。
+            var collectSource = BranchCollectSource.Full;
             OcrFrameResult recognized;
             if (reuseOcr)
             {
                 recognized = reusedRecognition!;
+                collectSource = BranchCollectSource.Reuse;
                 context.LogInfo(
                     $"[reuse] 帧 #{frameLease.Sequence} 画面差异={frameChange.Full:0.0} < {FrameReuseMaeThreshold:0.0}，复用上一帧识别结果，跳过全图 OCR。",
                     "analysis");
@@ -409,6 +598,7 @@ public sealed partial class ChaosModeTask
             {
                 recognized = footerRecognition!;
                 usedRegionProbe = true;
+                collectSource = BranchCollectSource.ProbeFooter;
             }
             else if (!stableMode
                      && Volatile.Read(ref _confirmationProbeArmed) != 0
@@ -430,6 +620,7 @@ public sealed partial class ChaosModeTask
                 if (probeConfirmation is not null)
                 {
                     usedRegionProbe = true;
+                    collectSource = BranchCollectSource.ProbeCenter;
                     recognized = probe.Recognition;
                     Interlocked.Exchange(ref _confirmationProbeMisses, 0);
                     _lastProbeHitCenterConfirmation = true;
@@ -529,7 +720,8 @@ public sealed partial class ChaosModeTask
             }
             else
             {
-                routedRoutes = _frameRouter.ResolveCandidates(page);
+                // 与 _frameRouter.ResolveCandidates(page) 结果相同；真实匹配器下先并行预取上几轮的模板查询。
+                routedRoutes = ResolveFrameRoutes(page);
                 _routedFingerprint = pageFingerprint;
                 _routedRoutes = routedRoutes;
                 _routedReuseCount = 0;
@@ -546,6 +738,11 @@ public sealed partial class ChaosModeTask
             var routedRoute = routedRoutes.FirstOrDefault();
             var routedConsumerId = routedRoute?.Id;
             var consumerId = ResolveFrameConsumerId(page, routedRoutes);
+            RouteObserver?.Invoke(new ChaosRouteTrace(
+                page.FrameSequence,
+                page.Observation.RouteIds,
+                consumerId,
+                LastFeaturePrefetch?.FrameSequence == page.FrameSequence ? LastFeaturePrefetch : null));
             _lastRouteId = consumerId;
             RecordBranchTransition(context, page, consumerId);
             UpdateConfirmationProbeState(
@@ -660,6 +857,21 @@ public sealed partial class ChaosModeTask
                 reuseOcr,
                 sameTextAsPrevious,
                 _repeatedTextFrames);
+            CollectFrame(
+                context,
+                ocr,
+                frameLease,
+                page,
+                consumerId,
+                collectSource,
+                stableMode,
+                publishResult,
+                frameChange,
+                frameWaitMs,
+                ocrMs,
+                ocrStats,
+                routeMs,
+                predicatesMs);
 
             var sampleCreateMs = 0d;
             var archiveMs = 0d;
@@ -727,7 +939,10 @@ public sealed partial class ChaosModeTask
             _actionArbiter,
             _commandBus,
             lease,
-            ArmCenterConfirmationProbe);
+            ArmCenterConfirmationProbe)
+        {
+            Collector = _collect
+        };
 
     private static int GetConfirmationProbeMissRounds(TaskContext context)
     {
@@ -1228,6 +1443,7 @@ public sealed partial class ChaosModeTask
                         _suppressFingerprint = string.Empty;
                     }
 
+                    _collect.BeginConsumer(page, delivery.ConsumerId, actionKey);
                     var inputCountBefore = page.DispatchedInputCount;
                     var handled = delivery.ConsumerId switch
                     {

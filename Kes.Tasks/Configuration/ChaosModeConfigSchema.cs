@@ -63,6 +63,12 @@ public static class ChaosModeConfigSchema
     public const int StableSettleDelayDefaultMs = 800;
 
     /// <summary>
+    /// C# 专有（Python 没有）：稳定模式下，点击后的画面已经切换并停稳时不等满
+    /// <see cref="StableSettleDelayKey"/>，提前判断。默认开启。
+    /// </summary>
+    public const string StableAdaptiveSettleKey = "点击后自适应等待";
+
+    /// <summary>
     /// Config groups shown for a season selection, in display order.
     /// Equipment applies to every season: selecting a season must never hide the
     /// equipment slots. 刷装备刻印 reads its target names from 装备1/2/3号位优先级, so the
@@ -106,7 +112,18 @@ public static class ChaosModeConfigSchema
             new TaskConfigGroupDescriptor(
                 "刷取目标",
                 [
-                    Text("刷存档主战员", "海德玛丽")
+                    Text("刷存档主战员", "海德玛丽"),
+                    Choice(
+                        ChaosArchiveRetentionLogic.ModeKey,
+                        ChaosArchiveRetentionLogic.Choices,
+                        ChaosArchiveRetentionLogic.ArchiveValueChoice,
+                        "一局结束时三个存档的去留。存档价值（TB）：原有行为，按下一项删低价值存档。"
+                        + "装备满足：1/2/3 号位都是「装备N号位优先级」里的装备。卡牌满足：「闪光卡牌列表」里的卡每次闪光都命中「闪光优先级」。"
+                        + "达标只留刷存档主战员的存档，不达标三个都删；认不出是哪个存档时全部保留。"),
+                    Integer(
+                        "保留大于多少TB的存档",
+                        62000,
+                        description: "仅「存档价值（TB）」时生效：不高于该值的存档删除（回收为金币）；0 = 全部保留。")
                 ],
                 IsCollapsible: false),
             new TaskConfigGroupDescriptor(
@@ -145,6 +162,10 @@ public static class ChaosModeConfigSchema
                         minimum: 200,
                         maximum: 3000,
                         "稳定模式下，每次点击、按键、滑动或滚动后等待多少毫秒再截图判断。页面动画较慢时调大。"),
+                    Boolean(
+                        StableAdaptiveSettleKey,
+                        true,
+                        "稳定模式下，点击后先等「点击后等待毫秒」的约三分之一（至少 200 毫秒），之后每隔约 90 毫秒截一张图：只有画面已经和点击前明显不同、并且已经停止变化时，才提前判断；画面没变（点击没反应）或一直在动时仍等满「点击后等待毫秒」。关闭则每次固定等满「点击后等待毫秒」。"),
                     Integer(
                         RecognitionFallbackWaitRoundsKey,
                         2,
@@ -175,7 +196,6 @@ public static class ChaosModeConfigSchema
                         minimum: 0,
                         maximum: 300,
                         "赛季卡厄思（再次观测）与零式系统（重新合成）的目标pt上限（如填150则刷到>=150pt才进入）；赛季货币不足时会自动停止刷新并直接进入。"),
-                    Integer("保留大于多少TB的存档", 62000),
                     Integer("几轮后停止(0为不停止)", 0),
                     Choice("第几层boss前自动暂停", ["不暂停", "1", "2"], "不暂停")
                 ],

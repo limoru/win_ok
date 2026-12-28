@@ -5,8 +5,8 @@
              xmlns:iconPacks="clr-namespace:MahApps.Metro.IconPacks;assembly=MahApps.Metro.IconPacks.Lucide">
     <UserControl.Resources>
         <Style x:Key="ConfigTextBox" TargetType="{x:Type TextBox}">
-            <Setter Property="MinHeight" Value="34" />
-            <Setter Property="Padding" Value="9,5" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="Padding" Value="11,5" />
             <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
             <Setter Property="Background" Value="{StaticResource ControlFillBrush}" />
             <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
@@ -23,12 +23,15 @@
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}">
+                            <!-- Padding 由 TextBox 自己加在文字周围，这里不再当 Margin 用（否则左边距翻倍）。 -->
                             <ScrollViewer x:Name="PART_ContentHost"
-                                          Margin="{TemplateBinding Padding}"
                                           HorizontalAlignment="Stretch"
                                           VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
                         </Border>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="InputBorder" Property="Background" Value="{StaticResource ControlFillHoverBrush}" />
+                            </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
                                 <Setter TargetName="InputBorder" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
                             </Trigger>
@@ -50,31 +53,64 @@
             <Setter Property="HorizontalScrollBarVisibility" Value="Auto" />
         </Style>
 
+        <!-- 开关与主窗口一致（SwitchToggle），右边写当前状态；与左边的标题顶端对齐。 -->
         <DataTemplate DataType="{x:Type tasks:BooleanConfigOptionViewModel}">
-            <CheckBox IsChecked="{Binding Value, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                      Content="启用"
-                      VerticalAlignment="Center" />
+            <StackPanel Orientation="Horizontal"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Top"
+                        Margin="0,1,0,0">
+                <ToggleButton x:Name="Switch"
+                              IsChecked="{Binding Value, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                              Style="{StaticResource SwitchToggle}"
+                              AutomationProperties.Name="{Binding DisplayName}" />
+                <TextBlock x:Name="StateText"
+                           Text="关闭"
+                           Margin="10,0,0,0"
+                           Style="{StaticResource SecondaryText}"
+                           VerticalAlignment="Center" />
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Value}" Value="True">
+                    <Setter TargetName="StateText" Property="Text" Value="开启" />
+                    <Setter TargetName="StateText" Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
 
+        <!-- 数字框：右边是取值范围，输入无效时红框 + 下面一行说明（无效输入不会保存）。 -->
         <DataTemplate DataType="{x:Type tasks:IntegerConfigOptionViewModel}">
-            <TextBox Width="150"
-                     HorizontalAlignment="Left"
-                     Text="{Binding ValueText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
-                <TextBox.Style>
-                    <Style TargetType="{x:Type TextBox}" BasedOn="{StaticResource ConfigTextBox}">
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding HasError}" Value="True">
-                                <Setter Property="BorderBrush" Value="{StaticResource DangerBrush}" />
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </TextBox.Style>
-            </TextBox>
+            <StackPanel HorizontalAlignment="Left">
+                <StackPanel Orientation="Horizontal">
+                    <TextBox Width="150"
+                             HorizontalAlignment="Left"
+                             Text="{Binding ValueText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
+                        <TextBox.Style>
+                            <Style TargetType="{x:Type TextBox}" BasedOn="{StaticResource ConfigTextBox}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding HasError}" Value="True">
+                                        <Setter Property="BorderBrush" Value="{StaticResource DangerBrush}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBox.Style>
+                    </TextBox>
+                    <TextBlock Text="{Binding RangeText}"
+                               Style="{StaticResource CaptionText}"
+                               VerticalAlignment="Center"
+                               Margin="10,0,0,0"
+                               Visibility="{Binding HasRange, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                </StackPanel>
+                <TextBlock Text="{Binding ErrorText}"
+                           FontSize="11"
+                           Foreground="{StaticResource DangerBrush}"
+                           Margin="0,4,0,0"
+                           Visibility="{Binding HasError, Converter={StaticResource BooleanToVisibilityConverter}}" />
+            </StackPanel>
         </DataTemplate>
 
         <DataTemplate DataType="{x:Type tasks:TextConfigOptionViewModel}">
             <TextBox Width="420"
-                     MinHeight="34"
+                     MinHeight="32"
                      MaxHeight="96"
                      HorizontalAlignment="Left"
                      TextWrapping="Wrap"
@@ -84,10 +120,8 @@
         </DataTemplate>
 
         <DataTemplate DataType="{x:Type tasks:ChoiceConfigOptionViewModel}">
-            <ComboBox Width="180"
-                      Height="32"
+            <ComboBox Width="200"
                       HorizontalAlignment="Left"
-                      VerticalContentAlignment="Center"
                       ItemsSource="{Binding Choices}"
                       SelectedItem="{Binding Value, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
         </DataTemplate>
@@ -305,8 +339,9 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
+                                <!-- 分组标题与「赛季内容」同一级：14 SemiBold。 -->
                                 <TextBlock Text="{TemplateBinding Content}"
-                                           FontSize="13"
+                                           FontSize="14"
                                            FontWeight="SemiBold"
                                            Foreground="{StaticResource TextPrimaryBrush}"
                                            VerticalAlignment="Center" />
@@ -349,15 +384,16 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <!-- 一行配置：左列标题 + 说明（250），右列控件；控件都顶端对齐，和标题在同一条线上。 -->
         <DataTemplate x:Key="ConfigOptionRowTemplate">
-            <Grid Margin="0,0,0,10">
+            <Grid Margin="0,0,0,14">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="250" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Margin="0,1,18,0">
                     <TextBlock Text="{Binding DisplayName}"
-                               FontSize="12"
+                               FontSize="13"
                                FontWeight="SemiBold"
                                TextWrapping="Wrap" />
                     <TextBlock Margin="0,3,0,0"
@@ -405,15 +441,14 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Margin="0,0,24,0">
-                    <TextBlock Text="赛季内容" Style="{StaticResource CardTitleText}" />
-                    <TextBlock Text="选择后加载对应的赛季专属配置。"
+                    <TextBlock Text="赛季内容" FontSize="14" FontWeight="SemiBold" />
+                    <TextBlock Text="选择后在下面显示对应赛季的专属设置。"
                                Style="{StaticResource SecondaryText}"
                                Margin="0,4,0,0" />
                 </StackPanel>
                 <ComboBox Grid.Column="1"
                           Width="260"
-                          Height="34"
-                          VerticalContentAlignment="Center"
+                          VerticalAlignment="Center"
                           ItemsSource="{Binding SeasonSelector.Choices}"
                           SelectedItem="{Binding SeasonSelector.Value, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
             </Grid>

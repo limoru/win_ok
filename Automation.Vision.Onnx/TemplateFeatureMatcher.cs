@@ -8,7 +8,11 @@ namespace Automation.Vision.Onnx;
 /// <summary>
 /// 基于 coco_annotations.json 模板的 IFeatureMatcher 实现。
 /// </summary>
-public sealed class TemplateFeatureMatcher : IFeatureMatcher, IRuntimeFeatureMatcher
+/// <remarks>
+/// <see cref="Find(BgraFrame, string, FeatureSearchRegion?, double?, FeatureScaleRange)"/> 可以并发调用：
+/// 静态模板只读，运行时模板和缩放模板缓存都在锁内读写，OpenCV 匹配只用每次调用自己的 Mat。
+/// </remarks>
+public sealed class TemplateFeatureMatcher : IFeatureMatcher, IRuntimeFeatureMatcher, IConcurrentFeatureMatcher
 {
     private readonly FeatureTemplateCatalog _catalog;
     private readonly double _defaultThreshold;
@@ -16,6 +20,7 @@ public sealed class TemplateFeatureMatcher : IFeatureMatcher, IRuntimeFeatureMat
     private readonly object _runtimeTemplateGate = new();
     private const int MaximumRuntimeTemplatesPerFeature = 5;
     private readonly Dictionary<string, List<FeatureTemplate>> _runtimeTemplates = new(StringComparer.Ordinal);
+    private long _templateRevision;
     private readonly Dictionary<TemplateScaleKey, BgraFrame> _templateScaleCache = [];
     private readonly object _templateScaleGate = new();
 
@@ -38,6 +43,9 @@ public sealed class TemplateFeatureMatcher : IFeatureMatcher, IRuntimeFeatureMat
         _defaultThreshold = defaultThreshold;
         _maximumResults = maximumResults;
     }
+
+    /// <summary>运行时模板集合的版本号：每次注册真正增加或替换了模板就加一（重复注册同一张图不变）。</summary>
+    public long TemplateRevision => Interlocked.Read(ref _templateRevision);
 
     public IReadOnlyList<FeatureBox> Find(
         BgraFrame frame,
@@ -82,7 +90,14 @@ public sealed class TemplateFeatureMatcher : IFeatureMatcher, IRuntimeFeatureMat
             return [];
         }
 
-        var searchFrame = frame.Crop(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+        // A whole-frame region would make Crop copy every pixel (5.8 MB at 1600x900) into an
+        // identical frame; the matcher only reads the search frame, so use the frame itself.
+        var searchFrame = bounds.X == 0
+                          && bounds.Y == 0
+                          && bounds.Width == frame.Width
+                          && bounds.Height == frame.Height
+            ? frame
+            : frame.Crop(bounds.X, bounds.Y, bounds.Width, bounds.Height);
         var results = new List<FeatureBox>();
         foreach (var template in templates)
         {
@@ -180,6 +195,11 @@ public sealed class TemplateFeatureMatcher : IFeatureMatcher, IRuntimeFeatureMat
             {
                 templates.RemoveRange(0, templates.Count - MaximumRuntimeTemplatesPerFeature);
             }
+
+            // Bumped inside the gate, after the change: a caller that reads TemplateRevision
+            // before Find and still reads the same value afterwards knows Find used a template
+            // list that has not changed since.
+            Interlocked.Increment(ref _templateRevision);
         }
     }
     private BgraFrame GetTemplateForFrame(FeatureTemplate template, BgraFrame frame)

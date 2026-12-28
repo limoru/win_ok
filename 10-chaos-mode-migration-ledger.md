@@ -32,14 +32,14 @@
 | 10 | `handle_gather_action` | `HandleGatherActionAsync`（路由 14） | 已完成 | ⚙「采集行动选项」。 |
 | 11 | `handle_special_marker_event` | `HandleSpecialMarkerEventAsync`（路由 16） | 已完成 | 先查 1.5 s 冷却，再整屏找 special_marker / special_marker_2，阈值 0.7；不按地图屏蔽。 |
 | 12 | `handle_keep_material_event` | `HandleKeepMaterialEventAsync`（路由 17） | 已完成 |  |
-| 13 | `handle_dispatch_support` | `HandleDispatchSupportAsync`（路由 18） | 有意差异 | 不用 `dispatch_research_empty` 模板判断次数用完（它会匹配到 2/2 按钮），改读计数文字；「重新搜索」走 GameText（繁中「重新探索」）。⚙「派遣支援选项」。 |
+| 13 | `handle_dispatch_support` | `HandleDispatchSupportAsync`（路由 18） | 有意差异 | 不用 `dispatch_research_empty` 模板判断次数用完（它会匹配到 2/2 按钮），改读计数文字；「重新搜索」走 GameText（繁中「重新探索」）。⚙「派遣支援选项」为空时直接三选一、不点「重新搜索」（用户 12/28 改动，Python 会先刷新）。 |
 | 14 | `handle_flash_again_confirm` | `HandleFlashAgainConfirmAsync`（路由 19） | 有意差异 | 只在刚点过再次闪光 10 s 内或画面有对应弹窗文字时点击，避免抢其他橙色确认。 |
 | 15 | `handle_refine_equipment_credit` | `HandleRefineEquipmentCreditAsync` | 已完成 |  |
 | 16 | `handle_center_confirm` | `HandleCenterConfirmAsync` | 已完成 |  |
 | 17 | `handle_archive_target_member` | `HandleTargetMemberArchiveAsync` | 已完成 | 头像变体管理等 C# 增强保留；三个主战员都没命中或超时时写 SaveTargetMember，避免反复打开信息统计页。 |
 | 18 | `handle_chaos_mask_engraving` | `HandleChaosMaskEngravingAsync`（路由 49） | 有意差异 | 替换模式拆成跨帧：点刻印位后用下一帧读描述（Python 读点击前的截图）。 |
 | 19 | `handle_equipment` | `HandleEquipmentAsync` | 已完成 | 独特装备规则改为 Python 规则（1/2/3 号位共一件，词典优先、颜色兜底）；混沌装备不符重开只在获得页判断；刷装备刻印、刻印专业模式。 |
-| 20 | `handle_card_assign` | `HandleCardAssignAsync` | 有意差异 | 保留 C#「列表外的卡不分配」；其余按 Python（刷初始卡牌置顶、白色跳过按钮、记忆卡、target_member_small）。 |
+| 20 | `handle_card_assign` | `HandleCardAssignAsync` | 有意差异 | 保留 C#「列表外的卡不分配」；其余按 Python（白色跳过按钮、记忆卡、target_member_small）。「刷初始卡牌」置顶已删除（用户 12/28 决定），奖励优先级只看「奖励页卡牌列表」。 |
 | 21 | `handle_memory_process` | 雪季路由 → `TryHandleMemoryProcessSelectionAsync` 等 | 已完成 | 多帧阶段机；⚙「加工记忆」开启但没有任何词条时不加工（与 Python 一致）。 |
 | 22 | `handle_confirm` | `HandleConfirmAsync` | 已完成 | 页脚确认走统一动作边界；按配置轮数有界重试，最多 3 次。 |
 | 23 | `handle_mask_card` | `HandleMaskCardAsync`（路由 80）、`HandleMaskCardOwnerCheckAsync`（路由 7） | 已完成 | 长按与详情页头像检查分两帧。 |
@@ -56,7 +56,7 @@
 | 34 | `handle_precision_memory_process` | 雪季路由 → `HandleSnowPrecisionActionAsync` | 已完成 |  |
 | 35 | `handle_leave` | `HandleLeaveAsync` | 已完成 |  |
 | 36 | `handle_mental_breakdown` | `HandleMentalBreakdownAsync` | 已完成 |  |
-| 37 | `handle_data_collected` | `HandleDataCollectedAsync`（路由 205） | 已完成 |  |
+| 37 | `handle_data_collected` | `HandleDataCollectedAsync`（路由 205）、`HandleDataCollectedByRunResultAsync`（ChaosModeTask.ArchiveRetention.cs） | 已完成 | 默认「存档价值（TB）」与 Python 相同。C# 新增⚙「存档保留条件」（用户要求）：「装备满足」/「卡牌满足」时只保留达标的刷存档主战员存档，另外两个删除，不达标三个都删；认不出刷存档主战员的存档或程序不是从这一局开头运行时全部保留。闪光记录在 `HandleFlashEffectAsync` 点卡时写入 `ChaosRunState.FlashRecords`，单局重置前存快照。 |
 | 38 | `handle_expedition_result` | `HandleExpeditionResultAsync` | 已完成 | 现行 Python 已没有 engraving_log，无需迁移。 |
 | 39 | `handle_next_step` | `HandleNextStepAsync` | 已完成 |  |
 | 40 | `handle_craft` | `HandleCraftAsync` | 已完成 |  |
@@ -71,7 +71,7 @@
 | 49 | `handle_settlement` | `HandleSettlementAsync` | 已完成 |  |
 | 50 | `handle_destiny_choice` | `HandleDestinyChoiceAsync` | 已完成 | ⚙「命运优先级」「拉黑命运」；三张都拉黑点跳过。 |
 | 51 | `handle_main_member_flash` | `HandleMainMemberFlashAsync` | 已完成 | 已接入主战员候选优先点击、确认特征检测和候选轮换。 |
-| 52 | `handle_card_reward` | `HandleCardRewardAsync` | 已完成 | target 卡、⚙「刷初始卡牌」、Python 优先级规则、刷新计数跨帧重试。 |
+| 52 | `handle_card_reward` | `HandleCardRewardAsync` | 已完成 | target 卡、Python 优先级规则、刷新计数跨帧重试。⚙「刷初始卡牌」分支（第一个节点之前只认这张卡、没刷到就开菜单重开）已删除（用户 12/28 决定），行为等于该设置留空时；旧方案里存着的键加载时忽略。 |
 | 53 | `handle_memory_card_select` | 雪季路由 → `TrySelectSnowMemoryTargetAsync` 等 | 有意差异 | 刷新用尽仍未命中时退出重开（留空也一样，与 Python 一致）。差异：每帧只点一列刷新。 |
 | 54 | `handle_select_card` | `HandleSelectCardAsync` → `RunSelectCardAsync` | 有意差异 | 跨帧选卡：复制/闪光先翻到目标主战员、翻页。批次 R 用户规则改写移除分支（`ChaosModeTask.CardRemoval.cs`）：不再先翻到目标主战员；只删「移除卡牌列表」里还没删够的卡（每个卡名最多剩余次数张）；商店删卡页找不到就点跳过/取消；事件删卡页再删刷存档主战员以外主战员的基础卡（头像同排 \|Δy\| ≤ 0.25 的不删，本页找不到头像时本页不删；未配置刷存档主战员时都可删）；咒术卡不删、不兜底任意选；「刷空档同排」「优先移除基础牌」已删除。 |
 | 55 | `handle_copy_member` | `HandleCopyMemberAsync` | 已完成 | 稳定模式下不连拍。 |
@@ -79,7 +79,7 @@
 | 57 | `handle_convert_card` | `HandleConvertCardAsync` | 已完成 |  |
 | 58 | `handle_discovery_select` | `HandleDiscoverySelectAsync` | 已完成 | 已覆盖配置阈值选择、无合格项取消和存储数据解析。 |
 | 59 | `handle_negotiation` | `HandleNegotiationAsync` | 有意差异 | 修正 Python 反向 `in` 判断，按意图判断包含“失败”。 |
-| 60 | `handle_chaos_reward_settlement` | `HandleChaosRewardSettlementAsync` | 已完成 | 已接入领取奖励开关、结算页获得按钮和只打第一层结束分支。 |
+| 60 | `handle_chaos_reward_settlement` | `HandleChaosRewardSettlementAsync` | 已完成 | 已接入只打第一层结束分支（`_finish_only_first_layer`）。⚙「领取奖励(只使用验证卡)」开关和结算页「获得」按钮分支已删除（用户 12/28 决定），行为等于该设置为 False 时；旧方案里存着的键加载时忽略。 |
 | 61 | `handle_chaos_reward_claim` | `HandleChaosRewardClaimAsync` | 已完成 | 已接入战利品验证卡解析、获得与取消分支。 |
 | 62 | `handle_go_to_memory_end` | `HandleSnowMemoryEndAsync`（路由 368） | 已完成 | 从雪季路由中拆出，按 Python 顺序排在继续之前。 |
 | 63 | `handle_continue` | `HandleContinueAsync` | 已完成 |  |
@@ -102,7 +102,7 @@
 | 80 | `handle_pending_memory_escape` | `HandlePendingMemoryEscapeAsync`（路由 486 / 39 / 8） | 已完成 | 点菜单后下发逃脱指令，由 escape 路由点「逃脱」。 |
 | 81 | `handle_pending_chaos_equipment_escape` | `HandlePendingChaosEquipmentEscapeAsync`（路由 515） | 有意差异 | 路由条件只判断不记录第一层刻印结论，结论在处理器中保存。 |
 | 82 | `handle_skip` | `HandleSkipAsync` | 已完成 |  |
-| 83 | `handle_event_task` | `HandleEventTaskAsync` | 有意差异 | 奖励/宝箱图标、event1–10、精密加工记忆、刷初始卡牌、拉黑、生效装备优先级 + 任务优先级、战斗事件、随机。批次 R 用户规则：「移除卡牌列表」都删够后含删除/移除的选项本局下调到最后（偏上的选项、优先级、随机都不选它，只有没别的才选；必选任务优先级不受影响，不改任务优先级设定）；「刷空档」的「移除2张」分支已删除。 |
+| 83 | `handle_event_task` | `HandleEventTaskAsync` | 有意差异 | 奖励/宝箱图标、event1–10、精密加工记忆、拉黑、生效装备优先级 + 任务优先级、战斗事件、随机。开局规则 ⚙「刷初始卡牌」→ 找「传说卡牌」、找不到就开菜单重开，已删除（用户 12/28 决定），行为等于该设置留空时。批次 R 用户规则：「移除卡牌列表」都删够后含删除/移除的选项本局下调到最后（偏上的选项、优先级、随机都不选它，只有没别的才选；必选任务优先级不受影响，不改任务优先级设定）；「刷空档」的「移除2张」分支已删除。 |
 | 84 | `handle_held_cards_page` | `HandleHeldCardsPageAsync` | 已完成 |  |
 | 85 | `handle_stage_end_data_details` | `HandleStageEndDataDetailsAsync` | 已完成 |  |
 ## 当前统计

@@ -14,11 +14,14 @@ public partial class ChaosModeSettingsWindow : Window
         Action<TaskConfigProfile>? onProfileSaved = null)
     {
         InitializeComponent();
-        DataContext = new ChaosModeSettingsWindowViewModel(
+        var viewModel = new ChaosModeSettingsWindowViewModel(
             settings,
             profileStore,
             selectedProfile,
             onProfileSaved);
+        DataContext = viewModel;
+        // 设置对象（会话的 ChaosModeSettings）比窗口活得久：关窗时解除「未保存修改」的监听。
+        Closed += (_, _) => viewModel.Detach();
     }
 
     private void CloseButton_Click(object sender, RoutedEventArgs e)

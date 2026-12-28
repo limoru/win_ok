@@ -23,15 +23,6 @@ public sealed class ChaosCardFlowParityTests
     // ------------------------------------------------------------------ 纯规则
 
     [Fact]
-    public void RewardPriorityPutsInitialCardFirstWithoutDuplicates()
-    {
-        Assert.Equal(
-            ["梦之边境", "剑雨", "展开极光"],
-            ChaosCardFlowLogic.BuildCardRewardPriority(["剑雨", "梦之边境", "展开极光"], " 梦之边境 "));
-        Assert.Equal(["剑雨"], ChaosCardFlowLogic.BuildCardRewardPriority(["剑雨"], "  "));
-    }
-
-    [Fact]
     public void RewardCardNeedsContainmentAndEditDistanceWithinOne()
     {
         var cards = new[]
@@ -163,44 +154,10 @@ public sealed class ChaosCardFlowParityTests
         AssertPoint(click, 0.40 - 0.0975, 0.25 + 0.2460);
     }
 
+    // 「刷初始卡牌」已删除（用户 12/28）：旧方案里还存着这个键时，第一个节点之前也只按「奖励页卡牌列表」
+    // 选卡，不置顶、不打开菜单重开（由原来的刷初始卡牌测试改写）。
     [Fact]
-    public async Task CardRewardTakesInitialCardOnFirstNodeEvenWithEmptyRewardList()
-    {
-        var matcher = new RegionFeatureMatcher();
-        var lines = RewardPage(matcher, "斩击", "梦之边境+", "防御");
-        var harness = new Harness(CreateFrame(), matcher, Config(("刷初始卡牌", "梦之边境")), Ocr([.. lines]));
-
-        Assert.True(await harness.RunAsync());
-
-        var click = Assert.Single(harness.Input.Clicks);
-        AssertPoint(click, 0.40 + 0.065, 0.30 - 0.0405);
-        Assert.True(harness.Logged("刷初始卡牌命中「梦之边境」"));
-    }
-
-    [Fact]
-    public async Task CardRewardInitialCardMissOpensMenuAndRequestsEscape()
-    {
-        var matcher = new RegionFeatureMatcher();
-        var lines = RewardPage(matcher, "斩击", "剑雨", "防御");
-        var escapePage = Ocr(
-            LineRel("确定要逃脱吗", 0.50, 0.40, width: 200),
-            LineRel("取消", 0.40, 0.60),
-            LineRel("逃脱", 0.952, 0.928));
-        var harness = new Harness(CreateFrame(), matcher, Config(("刷初始卡牌", "梦之边境")), Ocr([.. lines]), escapePage);
-
-        Assert.True(await harness.RunAsync());
-        var menu = Assert.Single(harness.Input.Clicks);
-        AssertPoint(menu, 0.960, 0.053);
-
-        // 逃脱页只有收到逃脱指令才点「逃脱」（否则点「取消」），说明刷初始卡牌已下发逃脱指令。
-        Assert.True(await harness.RunAsync());
-        Assert.Equal(2, harness.Input.Clicks.Count);
-        AssertPoint(harness.Input.Clicks[1], 0.952, 0.928);
-        Assert.True(harness.State.IsEscaped);
-    }
-
-    [Fact]
-    public async Task CardRewardInitialCardIsOnlyTopPriorityAfterFirstNode()
+    public async Task CardRewardIgnoresLegacyInitialCardKeyOnFirstNode()
     {
         var matcher = new RegionFeatureMatcher();
         var lines = RewardPage(matcher, "剑雨", "斩击", "梦之边境");
@@ -209,14 +166,29 @@ public sealed class ChaosCardFlowParityTests
             matcher,
             Config(("刷初始卡牌", "梦之边境"), (ChaosModeConfigSchema.RewardPageCardListKey, new[] { "剑雨" })),
             Ocr([.. lines]));
-        harness.State.NodeCount = 1;
 
         Assert.True(await harness.RunAsync());
 
-        // 不在第一个节点之前：不刷初始卡牌（不退出），但「刷初始卡牌」仍排在优先级最前面。
         var click = Assert.Single(harness.Input.Clicks);
-        AssertPoint(click, 0.70 + 0.065, 0.30 - 0.0405);
-        Assert.False(harness.Logged("点击ESC重新开始"));
+        AssertPoint(click, 0.10 + 0.065, 0.30 - 0.0405);
+        Assert.False(harness.Logged("刷初始卡牌"));
+        Assert.False(harness.State.IsEscaped);
+    }
+
+    [Fact]
+    public async Task CardRewardWithLegacyInitialCardKeyAndEmptyListSkipsOnFirstNode()
+    {
+        var matcher = new RegionFeatureMatcher();
+        var lines = RewardPage(matcher, "斩击", "梦之边境+", "防御");
+        lines.Add(LineRel("跳过", 0.745, 0.933));
+        var harness = new Harness(CreateFrame(), matcher, Config(("刷初始卡牌", "梦之边境")), Ocr([.. lines]));
+
+        Assert.True(await harness.RunAsync());
+
+        var click = Assert.Single(harness.Input.Clicks);
+        AssertPoint(click, 0.745, 0.933);
+        Assert.True(harness.Logged("奖励页卡牌列表为空"));
+        Assert.False(harness.Logged("刷初始卡牌"));
     }
 
     [Fact]
@@ -773,6 +745,28 @@ public sealed class ChaosCardFlowParityTests
         var click = Assert.Single(harness.Input.Clicks);
         AssertPoint(click, 0.465, 0.2595);
         Assert.False(harness.State.MeditationCards["剑雨"]);
+        // ⚙「存档保留条件」卡牌满足：记下这次闪光命中了哪一项。
+        var flash = harness.State.FlashRecords["剑雨"];
+        Assert.Equal("剑雨描述二", flash.MatchedPriority);
+        Assert.Equal(ChaosFlashRecord.PrioritySource, flash.Source);
+        Assert.Equal("剑雨描述二", flash.Description);
+    }
+
+    [Fact]
+    public async Task FlashEffectRandomPickIsRecordedAsUnwanted()
+    {
+        var matcher = new RegionFeatureMatcher();
+        var lines = FlashPage(matcher);
+        var harness = new Harness(CreateFrame(), matcher, Config(("闪光优先级", new[] { "不存在" })), Ocr([.. lines]));
+
+        Assert.True(await harness.RunAsync());
+        Assert.True(await harness.RunAsync());
+
+        Assert.Single(harness.Input.Clicks);
+        var flash = Assert.Single(harness.State.FlashRecords.Values);
+        Assert.Null(flash.MatchedPriority);
+        Assert.Equal(ChaosFlashRecord.RandomSource, flash.Source);
+        Assert.False(flash.IsWanted);
     }
 
     [Fact]
@@ -793,6 +787,10 @@ public sealed class ChaosCardFlowParityTests
         var click = Assert.Single(harness.Input.Clicks);
         AssertPoint(click, 0.70 - 0.0975, 0.25 + 0.2460);
         Assert.False(harness.State.MeditationCards["剑雨"]);
+        // target 卡（游戏里玩家定的目标闪光）记为想要的闪光。
+        var flash = Assert.Single(harness.State.FlashRecords.Values);
+        Assert.Equal(ChaosFlashRecord.TargetSource, flash.Source);
+        Assert.True(flash.IsWanted);
     }
 
     [Fact]
@@ -845,8 +843,9 @@ public sealed class ChaosCardFlowParityTests
     // ------------------------------------------------------------------ h.handle_card_assign
 
     [Fact]
-    public async Task CardAssignTreatsInitialCardAsRewardPriority()
+    public async Task CardAssignIgnoresLegacyInitialCardKey()
     {
+        // 「刷初始卡牌」已删除：旧方案里存着「装备包」也不再算奖励优先级，列表外的卡照样跳过（原来会分配）。
         var matcher = new RegionFeatureMatcher();
         var lines = AssignPage(matcher, "装备包");
         lines.Add(LineRel("跳过", 0.74, 0.93));
@@ -855,7 +854,7 @@ public sealed class ChaosCardFlowParityTests
         Assert.True(await harness.RunAsync());
 
         var click = Assert.Single(harness.Input.Clicks);
-        AssertPoint(click, 0.756, 0.344);
+        AssertPoint(click, 0.74, 0.93);
     }
 
     [Theory]
@@ -872,7 +871,6 @@ public sealed class ChaosCardFlowParityTests
             CreateFrame(),
             matcher,
             Config(
-                ("刷初始卡牌", "某张卡"),
                 (ChaosModeConfigSchema.RewardPageCardListKey, rewardListHasEntries ? new[] { "另一张卡" } : Array.Empty<string>())),
             Ocr([.. lines]));
 

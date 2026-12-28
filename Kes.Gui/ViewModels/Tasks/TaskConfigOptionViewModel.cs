@@ -56,6 +56,13 @@ public sealed class IntegerConfigOptionViewModel : TaskConfigOptionViewModel
     public int? Minimum => Descriptor.Minimum;
     public int? Maximum => Descriptor.Maximum;
 
+    /// <summary>数字框旁边的范围提示（例如「范围 1–9」），没有范围时为空。</summary>
+    public string RangeText => TaskConfigIntegerRange.Describe(Minimum, Maximum);
+    public bool HasRange => RangeText.Length > 0;
+
+    /// <summary>输入无效时数字框下面的提示：无效输入不会保存，保存的是最后一次有效值。</summary>
+    public string ErrorText => TaskConfigIntegerRange.ErrorText(Minimum, Maximum);
+
     public string ValueText
     {
         get => _valueText;

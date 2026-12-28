@@ -9,6 +9,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Rectangle = System.Windows.Shapes.Rectangle;
 using Automation.Core.DeveloperTools;
 using Automation.Core.Frames;
 using Kes.Gui.DeveloperTools;
@@ -17,9 +18,10 @@ using Microsoft.Win32;
 namespace Kes.Gui;
 
 /// <summary>
-/// Screenshot annotation (「截图标注」): image sources, region/point annotations, the annotation list,
-/// saving (original.png + annotated.png + annotations.json) and 「复制给 AI」. The file format, geometry and
-/// clipboard text live in Automation.Core.DeveloperTools so they are unit-tested.
+/// Screenshot annotation (「截图标注」): image sources, region/point annotations, the name box that opens on
+/// the image after drawing, the annotation list, 「截图」 (crop to PNG on request), saving
+/// (original.png + annotated.png + annotations.json) and 「复制给 AI」. The file format, geometry, default
+/// names and clipboard text live in Automation.Core.DeveloperTools so they are unit-tested.
 /// </summary>
 public partial class DeveloperPreviewWindow
 {
@@ -29,13 +31,25 @@ public partial class DeveloperPreviewWindow
         Point
     }
 
+    private enum EditorMode
+    {
+        Closed,
+        NewRegion,
+        NewPoint,
+        Edit
+    }
+
     private static readonly string AnnotationsRoot =
         ScreenshotAnnotationPaths.DefaultAnnotationsRoot(AppContext.BaseDirectory);
 
+    private static readonly string TemplatesRoot =
+        ScreenshotAnnotationPaths.DefaultTemplatesRoot(AppContext.BaseDirectory);
+
     private readonly ObservableCollection<ScreenshotAnnotationItemViewModel> _annotations = [];
     private AnnotationTool _tool = AnnotationTool.Region;
-    private bool _isPlacingPoint;
     private (int X, int Y)? _pendingPoint;
+    private EditorMode _editorMode;
+    private ScreenshotAnnotationItemViewModel? _editorItem;
     private ScreenshotAnnotationSource _source = new(ScreenshotAnnotationSourceKinds.Capture);
     private DecisionSnapshotView? _snapshot;
     private ScreenshotAnnotationDocument? _lastSaved;
@@ -50,6 +64,11 @@ public partial class DeveloperPreviewWindow
     private bool IsCaptureSource => _source.Kind == ScreenshotAnnotationSourceKinds.Capture;
 
     private bool HasSelection => !_selection.IsEmpty && _selection.Width >= 1 && _selection.Height >= 1;
+
+    private bool IsEditorOpen => _editorMode != EditorMode.Closed;
+
+    private ScreenshotAnnotationItemViewModel? SelectedAnnotation
+        => AnnotationList.SelectedItem as ScreenshotAnnotationItemViewModel;
 
     /// <summary>
     /// Asks before unsaved annotations are discarded. Returns false when the user cancels (or the
@@ -72,7 +91,6 @@ public partial class DeveloperPreviewWindow
         AnnotationList.ItemsSource = _annotations;
         RegionToolRadio.IsChecked = true;
         UpdateSourceUi();
-        UpdateAnnotationDraftInfo();
         RedrawAnnotations();
     }
 
@@ -107,7 +125,7 @@ public partial class DeveloperPreviewWindow
 
         // Without annotations the window follows every new capture, as before. With annotations (or
         // another source) the picture stays put so the coordinates keep matching it.
-        if (_image is null || (IsCaptureSource && _annotations.Count == 0 && !_isDirty))
+        if (_image is null || (IsCaptureSource && _annotations.Count == 0 && !_isDirty && !IsEditorOpen))
         {
             ApplySource(image, frame, new ScreenshotAnnotationSource(ScreenshotAnnotationSourceKinds.Capture), null, null, null);
             ResizeWindowToContent();
@@ -116,7 +134,7 @@ public partial class DeveloperPreviewWindow
 
         _captureOutdated = true;
         UpdateSourceUi();
-        SetAnnotationStatus("主界面有新截图。当前图片和标注保持不变；要换图请点「当前截图」。");
+        SetAnnotationStatus("主界面有新截图。当前图片和标注保持不变；要换图请在「图片来源」点「当前截图」。");
     }
 
     private void UseCaptureSourceButton_Click(object sender, RoutedEventArgs e)
@@ -282,6 +300,8 @@ public partial class DeveloperPreviewWindow
         ScreenshotAnnotationDocument? document,
         string? saveDirectory)
     {
+        CancelDrag();
+        CloseEditor();
         _sourceVersion++;
         _image = image;
         _frame = frame;
@@ -320,11 +340,14 @@ public partial class DeveloperPreviewWindow
         UpdateImageLayout();
         ClearSelection();
         ClearPendingPoint();
+        ClearMatchResults();
+        OcrBoxCanvas.Children.Clear();
         PointerPixelText.Text = "--";
         PointerRelativeText.Text = "--";
         RedrawSnapshotOverlay();
         RedrawAnnotations();
         UpdateSourceUi();
+        RequestFitZoom();
     }
 
     private bool TryLoadImage(string path, out BitmapSource image, out BgraFrame frame)
@@ -339,13 +362,7 @@ public partial class DeveloperPreviewWindow
 
             SetAnnotationStatus($"图片尺寸无效：{path}");
         }
-        catch (Exception exception) when (exception is IOException
-                                              or UnauthorizedAccessException
-                                              or NotSupportedException
-                                              or ArgumentException
-                                              or InvalidOperationException
-                                              or COMException
-                                              or FileFormatException)
+        catch (Exception exception) when (IsImageFileException(exception))
         {
             SetAnnotationStatus($"无法打开图片 {Path.GetFileName(path)}：{exception.Message}");
         }
@@ -354,6 +371,15 @@ public partial class DeveloperPreviewWindow
         frame = null!;
         return false;
     }
+
+    private static bool IsImageFileException(Exception exception)
+        => exception is IOException
+            or UnauthorizedAccessException
+            or NotSupportedException
+            or ArgumentException
+            or InvalidOperationException
+            or COMException
+            or FileFormatException;
 
     private static DecisionSnapshotView FitSnapshot(DecisionSnapshotView view, int width, int height)
     {
@@ -396,18 +422,33 @@ public partial class DeveloperPreviewWindow
 
     private void AnnotationTool_Checked(object sender, RoutedEventArgs e)
     {
-        _tool = ReferenceEquals(sender, PointToolRadio) ? AnnotationTool.Point : AnnotationTool.Region;
-        if (_tool == AnnotationTool.Region)
+        var tool = ReferenceEquals(sender, PointToolRadio) ? AnnotationTool.Point : AnnotationTool.Region;
+        if (tool == _tool && _uiReady)
         {
-            ClearPendingPoint();
+            return;
         }
 
-        UpdateAnnotationDraftInfo();
+        _tool = tool;
+        if (_editorMode is EditorMode.NewRegion or EditorMode.NewPoint)
+        {
+            CancelEditor();
+        }
+
+        ClearPendingPoint();
+        ClearSelection();
+        AnnotationToolHintText.Text = _tool == AnnotationTool.Region
+            ? "在图上拖出区域，松开后直接在旁边输入名称，回车添加。单击已有标注选中，双击修改，拖动移动，拖角改大小。"
+            : "在图上单击要标的位置（按住可拖动微调），松开后在旁边输入名称，回车添加。单击已有的点选中，拖动移动。";
+        if (_uiReady)
+        {
+            SetStatusBar(_tool == AnnotationTool.Region ? "工具：框选区域（R）" : "工具：标点（P）");
+        }
     }
 
     private void BeginPointPlacement(Point position)
     {
-        _isPlacingPoint = true;
+        _drag = DragMode.PlacingPoint;
+        _dragStarted = true;
         SetPendingPoint(position);
         LargePreviewSurface.CaptureMouse();
     }
@@ -415,9 +456,10 @@ public partial class DeveloperPreviewWindow
     private void EndPointPlacement(Point position)
     {
         SetPendingPoint(position);
-        _isPlacingPoint = false;
-        LargePreviewSurface.ReleaseMouseCapture();
-        FocusAnnotationDraft();
+        if (_pendingPoint is not null)
+        {
+            OpenEditorForDraft();
+        }
     }
 
     private void SetPendingPoint(Point position)
@@ -431,27 +473,21 @@ public partial class DeveloperPreviewWindow
         Canvas.SetLeft(PendingPointMarker, x + 0.5);
         Canvas.SetTop(PendingPointMarker, y + 0.5);
         PendingPointMarker.Visibility = Visibility.Visible;
-        UpdateAnnotationDraftInfo();
+        if (IsEditorOpen)
+        {
+            EditorGeometryText.Text = DescribeEditorArea();
+        }
     }
 
     private void ClearPendingPoint()
     {
-        _isPlacingPoint = false;
         _pendingPoint = null;
         PendingPointMarker.Visibility = Visibility.Collapsed;
-        UpdateAnnotationDraftInfo();
     }
 
-    /// <summary>Esc: cancels a point being placed or a finished-but-not-added selection/point.</summary>
+    /// <summary>Esc: removes a drawn but not added selection or point.</summary>
     private bool CancelAnnotationDraft()
     {
-        if (_isPlacingPoint)
-        {
-            LargePreviewSurface.ReleaseMouseCapture();
-            ClearPendingPoint();
-            return true;
-        }
-
         if (!HasSelection && _pendingPoint is null)
         {
             return false;
@@ -491,111 +527,291 @@ public partial class DeveloperPreviewWindow
         PointerRelativeText.Text = string.Create(CultureInfo.InvariantCulture, $"{relative.X:0.0000}, {relative.Y:0.0000}");
     }
 
-    /// <summary>Moves keyboard focus to the name box after drawing, unless it is scrolled out of view.</summary>
-    private void FocusAnnotationDraft()
+    // ---- the name box on the image ------------------------------------------------------
+
+    /// <summary>Opens the name box next to the region or point just drawn; Enter adds it, Esc drops it.</summary>
+    private void OpenEditorForDraft()
     {
-        if (!AnnotationLabelBox.IsVisible)
+        if (_frame is not { Width: > 0, Height: > 0 })
         {
             return;
         }
 
-        try
-        {
-            var bounds = AnnotationLabelBox
-                .TransformToAncestor(SidebarScrollViewer)
-                .TransformBounds(new Rect(AnnotationLabelBox.RenderSize));
-            if (bounds.Top < 0 || bounds.Bottom > SidebarScrollViewer.ViewportHeight)
-            {
-                return;
-            }
-        }
-        catch (InvalidOperationException)
+        var kind = _tool == AnnotationTool.Point ? ScreenshotAnnotationKind.Point : ScreenshotAnnotationKind.Region;
+        if (kind == ScreenshotAnnotationKind.Region ? !HasSelection : _pendingPoint is null)
         {
             return;
         }
 
-        AnnotationLabelBox.Focus();
+        _editorMode = kind == ScreenshotAnnotationKind.Region ? EditorMode.NewRegion : EditorMode.NewPoint;
+        _editorItem = null;
+        var automatic = ScreenshotAnnotationNaming.NextAutoLabel(kind, _annotations.Select(item => item.Item));
+        EditorTitleText.Text = kind == ScreenshotAnnotationKind.Region ? "新标注 · 区域" : "新标注 · 点";
+        EditorLabelBox.Text = string.Empty;
+        EditorLabelBox.Tag = $"名称，留空回车 = 「{automatic}」";
+        EditorNoteBox.Text = string.Empty;
+        EditorCommitButton.Content = "添加（Enter）";
+        ShowEditor();
     }
 
-    private void UpdateAnnotationDraftInfo()
+    /// <summary>Opens the name box for an existing annotation (double-click or 「修改」).</summary>
+    private void OpenEditorForAnnotation(ScreenshotAnnotationItemViewModel item)
     {
-        if (AnnotationDraftInfoText is null)
+        CancelEditor();
+        _editorMode = EditorMode.Edit;
+        _editorItem = item;
+        EditorTitleText.Text = $"修改 #{item.Index} · {ScreenshotAnnotationText.KindLabel(item.Item.Kind)}";
+        EditorLabelBox.Text = item.Label;
+        EditorLabelBox.Tag = $"名称，留空 = 「{AutomaticLabelFor(item)}」";
+        EditorNoteBox.Text = item.Note;
+        EditorCommitButton.Content = "保存（Enter）";
+        BringAnnotationIntoView(item);
+        ShowEditor();
+    }
+
+    private void ShowEditor()
+    {
+        EditorGeometryText.Text = DescribeEditorArea();
+        EditorStatusText.Text = string.Empty;
+        EditorStatusText.Visibility = Visibility.Collapsed;
+        AnnotationEditorPopup.Visibility = Visibility.Visible;
+        PositionEditor();
+        // Again after layout: scrolling an edited annotation into view moves it.
+        AfterLayout(PositionEditor);
+        Dispatcher.BeginInvoke(
+            System.Windows.Threading.DispatcherPriority.Input,
+            () =>
+            {
+                if (!IsEditorOpen)
+                {
+                    return;
+                }
+
+                EditorLabelBox.Focus();
+                Keyboard.Focus(EditorLabelBox);
+                EditorLabelBox.SelectAll();
+            });
+    }
+
+    /// <summary>Keeps the name box next to its selection/annotation and inside the visible image area.</summary>
+    private void PositionEditor()
+    {
+        if (!IsEditorOpen || !TryGetEditorAnchor(out var anchorImage, out var isPoint))
         {
             return;
         }
 
+        var anchor = PreviewZoom.ImageRectToView(anchorImage, _zoom, ContentOrigin, ScrollOffset);
+        if (isPoint)
+        {
+            // Clear the point marker (radius ~20 screen pixels with its cross).
+            anchor = new PreviewRect(anchor.X - 20, anchor.Y - 20, 40, 40);
+        }
+
+        AnnotationEditorPopup.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var size = AnnotationEditorPopup.DesiredSize;
+        var viewportWidth = PreviewScrollViewer.ViewportWidth > 0 ? PreviewScrollViewer.ViewportWidth : PreviewScrollViewer.ActualWidth;
+        var viewportHeight = PreviewScrollViewer.ViewportHeight > 0 ? PreviewScrollViewer.ViewportHeight : PreviewScrollViewer.ActualHeight;
+        var placement = PreviewPopupLayout.Place(anchor, size.Width, size.Height, viewportWidth, viewportHeight);
+        Canvas.SetLeft(AnnotationEditorPopup, Math.Round(placement.X));
+        Canvas.SetTop(AnnotationEditorPopup, Math.Round(placement.Y));
+    }
+
+    private bool TryGetEditorAnchor(out PreviewRect anchor, out bool isPoint)
+    {
+        anchor = default;
+        isPoint = false;
+        switch (_editorMode)
+        {
+            case EditorMode.NewRegion when HasSelection:
+                anchor = new PreviewRect(_selection.X, _selection.Y, _selection.Width, _selection.Height);
+                return true;
+            case EditorMode.NewPoint when _pendingPoint is { } point:
+                anchor = new PreviewRect(point.X + 0.5, point.Y + 0.5, 0, 0);
+                isPoint = true;
+                return true;
+            case EditorMode.Edit when _editorItem is { } item:
+                isPoint = item.Item.IsPoint;
+                anchor = isPoint
+                    ? new PreviewRect(item.Item.Pixels.X + 0.5, item.Item.Pixels.Y + 0.5, 0, 0)
+                    : new PreviewRect(item.Item.Pixels.X, item.Item.Pixels.Y, item.Item.Pixels.Width, item.Item.Pixels.Height);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>Pixel area the name box is about (what 「截图」 crops).</summary>
+    private bool TryGetEditorArea(out AnnotationPixelRect area, out string defaultLabel)
+    {
+        area = default;
+        defaultLabel = string.Empty;
         if (_frame is not { Width: > 0, Height: > 0 } frame)
         {
-            AnnotationDraftInfoText.Text = "还没有图片。";
-            return;
+            return false;
         }
 
-        if (_tool == AnnotationTool.Region)
+        switch (_editorMode)
         {
-            AnnotationDraftInfoText.Text = TryGetSelection(out var rect)
-                ? "将添加区域 " + DescribeDraft(ScreenshotAnnotationGeometry.CreateRegion(
-                    0,
-                    string.Empty,
-                    string.Empty,
-                    new AnnotationPixelRect(rect.X, rect.Y, rect.Width, rect.Height),
+            case EditorMode.NewRegion when TryGetSelection(out var rect):
+                area = new AnnotationPixelRect(rect.X, rect.Y, rect.Width, rect.Height);
+                defaultLabel = ScreenshotAnnotationNaming.NextAutoLabel(ScreenshotAnnotationKind.Region, _annotations.Select(item => item.Item));
+                return true;
+            case EditorMode.NewPoint when _pendingPoint is { } point:
+                area = ScreenshotAnnotationGeometry.CaptureArea(
+                    ScreenshotAnnotationGeometry.CreatePoint(0, string.Empty, string.Empty, point.X, point.Y, frame.Width, frame.Height),
                     frame.Width,
-                    frame.Height))
-                : "先在图上拖出区域。";
-            return;
+                    frame.Height);
+                defaultLabel = ScreenshotAnnotationNaming.NextAutoLabel(ScreenshotAnnotationKind.Point, _annotations.Select(item => item.Item));
+                return true;
+            case EditorMode.Edit when _editorItem is { } item:
+                area = ScreenshotAnnotationGeometry.CaptureArea(item.Item, frame.Width, frame.Height);
+                defaultLabel = item.Label;
+                return true;
+            default:
+                return false;
         }
-
-        AnnotationDraftInfoText.Text = _pendingPoint is { } point
-            ? "将添加点 " + DescribeDraft(ScreenshotAnnotationGeometry.CreatePoint(0, string.Empty, string.Empty, point.X, point.Y, frame.Width, frame.Height))
-            : "先在图上单击要标的位置。";
     }
 
-    private static string DescribeDraft(ScreenshotAnnotationItem item)
-        => $"{ScreenshotAnnotationText.FormatRelative(item)}  像素 {ScreenshotAnnotationText.FormatPixels(item)}";
-
-    // ---- the annotation list ------------------------------------------------------------
-
-    private void AnnotationDraftBox_KeyDown(object sender, KeyEventArgs e)
+    private string DescribeEditorArea()
     {
-        if (e.Key == Key.Enter)
+        switch (_editorMode)
         {
-            AddAnnotation();
+            case EditorMode.NewRegion when TryGetSelection(out var rect):
+                return string.Create(CultureInfo.InvariantCulture, $"x={rect.X} y={rect.Y} w={rect.Width} h={rect.Height}");
+            case EditorMode.NewPoint when _pendingPoint is { } point:
+                return string.Create(CultureInfo.InvariantCulture, $"({point.X}, {point.Y})");
+            case EditorMode.Edit when _editorItem is { } item:
+                return ScreenshotAnnotationText.FormatPixels(item.Item);
+            default:
+                return string.Empty;
+        }
+    }
+
+    private string AutomaticLabelFor(ScreenshotAnnotationItemViewModel item)
+        => ScreenshotAnnotationNaming.NextAutoLabel(
+            item.Item.Kind,
+            _annotations.Where(other => !ReferenceEquals(other, item)).Select(other => other.Item));
+
+    private void AnnotationEditor_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            CommitEditor();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            CancelEditor();
             e.Handled = true;
         }
     }
 
-    private void AddAnnotationButton_Click(object sender, RoutedEventArgs e)
-        => AddAnnotation();
+    private void EditorCommitButton_Click(object sender, RoutedEventArgs e)
+        => CommitEditor();
 
-    private void AddAnnotation()
+    private void EditorCancelButton_Click(object sender, RoutedEventArgs e)
+        => CancelEditor();
+
+    private void EditorCaptureButton_Click(object sender, RoutedEventArgs e)
+        => CaptureEditorArea(saveAs: false);
+
+    private void EditorCaptureAsButton_Click(object sender, RoutedEventArgs e)
+        => CaptureEditorArea(saveAs: true);
+
+    private void CaptureEditorArea(bool saveAs)
+    {
+        if (!TryGetEditorArea(out var area, out var defaultLabel))
+        {
+            return;
+        }
+
+        var typed = EditorLabelBox.Text.Trim();
+        if (SaveCapture(area, typed.Length > 0 ? typed : defaultLabel, saveAs) is { } path)
+        {
+            EditorStatusText.Text = $"已截图：{path}";
+            EditorStatusText.Visibility = Visibility.Visible;
+            PositionEditor();
+        }
+    }
+
+    private void CommitEditor()
+    {
+        switch (_editorMode)
+        {
+            case EditorMode.NewRegion:
+            case EditorMode.NewPoint:
+                if (AddAnnotation(EditorLabelBox.Text, EditorNoteBox.Text))
+                {
+                    CloseEditor();
+                }
+
+                break;
+            case EditorMode.Edit when _editorItem is { } item:
+                var label = string.IsNullOrWhiteSpace(EditorLabelBox.Text) ? AutomaticLabelFor(item) : EditorLabelBox.Text.Trim();
+                item.Label = label;
+                item.Note = EditorNoteBox.Text.Trim();
+                SetAnnotationStatus($"已修改 #{item.Index} {item.Label}。");
+                CloseEditor();
+                break;
+        }
+    }
+
+    /// <summary>Closes the name box; a new region/point that was not added is removed from the image.</summary>
+    private void CancelEditor()
+    {
+        if (!IsEditorOpen)
+        {
+            return;
+        }
+
+        var mode = _editorMode;
+        CloseEditor();
+        if (mode is EditorMode.NewRegion or EditorMode.NewPoint)
+        {
+            ClearSelection();
+            ClearPendingPoint();
+        }
+    }
+
+    private void CloseEditor()
+    {
+        var hadFocus = AnnotationEditorPopup.IsKeyboardFocusWithin;
+        _editorMode = EditorMode.Closed;
+        _editorItem = null;
+        AnnotationEditorPopup.Visibility = Visibility.Collapsed;
+        if (hadFocus)
+        {
+            PreviewScrollViewer.Focus();
+        }
+    }
+
+    // ---- the annotation list ------------------------------------------------------------
+
+    /// <summary>Adds the drawn region/point; an empty name becomes 「区域 N」/「点 N」.</summary>
+    private bool AddAnnotation(string typedLabel, string note)
     {
         if (_frame is not { Width: > 0, Height: > 0 } frame)
         {
             SetAnnotationStatus("还没有图片。");
-            return;
-        }
-
-        var label = AnnotationLabelBox.Text.Trim();
-        if (label.Length == 0)
-        {
-            SetAnnotationStatus("请先填写名称（必填），例如“商店删卡按钮”。");
-            AnnotationLabelBox.Focus();
-            return;
+            return false;
         }
 
         var index = _annotations.Count + 1;
+        var existing = _annotations.Select(item => item.Item).ToArray();
         ScreenshotAnnotationItem item;
-        if (_tool == AnnotationTool.Region)
+        if (_editorMode == EditorMode.NewRegion)
         {
             if (!TryGetSelection(out var rect))
             {
                 SetAnnotationStatus("请先在图上拖出要标注的区域。");
-                return;
+                return false;
             }
 
             item = ScreenshotAnnotationGeometry.CreateRegion(
                 index,
-                label,
-                AnnotationNoteBox.Text,
+                ScreenshotAnnotationNaming.ResolveLabel(typedLabel, ScreenshotAnnotationKind.Region, existing),
+                note,
                 new AnnotationPixelRect(rect.X, rect.Y, rect.Width, rect.Height),
                 frame.Width,
                 frame.Height);
@@ -605,13 +821,13 @@ public partial class DeveloperPreviewWindow
             if (_pendingPoint is not { } point)
             {
                 SetAnnotationStatus("请先在图上单击要标注的位置。");
-                return;
+                return false;
             }
 
             item = ScreenshotAnnotationGeometry.CreatePoint(
                 index,
-                label,
-                AnnotationNoteBox.Text,
+                ScreenshotAnnotationNaming.ResolveLabel(typedLabel, ScreenshotAnnotationKind.Point, existing),
+                note,
                 point.X,
                 point.Y,
                 frame.Width,
@@ -619,22 +835,16 @@ public partial class DeveloperPreviewWindow
         }
 
         var viewModel = AddItemViewModel(item);
-        AnnotationLabelBox.Clear();
-        AnnotationNoteBox.Clear();
-        if (_tool == AnnotationTool.Region)
-        {
-            ClearSelection();
-        }
-        else
-        {
-            ClearPendingPoint();
-        }
-
+        ClearSelection();
+        ClearPendingPoint();
         MarkDirty();
-        AnnotationList.SelectedItem = viewModel;
+        // Not selected on purpose: a selected annotation moves when dragged, so the next region could not
+        // start inside the one just added. A click on it selects it.
+        AnnotationList.SelectedItem = null;
         AnnotationList.ScrollIntoView(viewModel);
         RedrawAnnotations();
         SetAnnotationStatus($"已添加 #{item.Index} {item.Label}（{ScreenshotAnnotationText.KindLabel(item.Kind)} {ScreenshotAnnotationText.FormatRelative(item)}）。");
+        return true;
     }
 
     private ScreenshotAnnotationItemViewModel AddItemViewModel(ScreenshotAnnotationItem item)
@@ -649,24 +859,77 @@ public partial class DeveloperPreviewWindow
     {
         MarkDirty();
         RedrawAnnotations();
+        if (IsEditorOpen && ReferenceEquals(sender, _editorItem))
+        {
+            EditorGeometryText.Text = DescribeEditorArea();
+            PositionEditor();
+        }
     }
 
     private void AnnotationList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        var selected = AnnotationList.SelectedItem as ScreenshotAnnotationItemViewModel;
-        SelectedAnnotationPanel.Visibility = selected is null ? Visibility.Collapsed : Visibility.Visible;
+        var selected = SelectedAnnotation;
+        EditAnnotationButton.IsEnabled = selected is not null;
+        CaptureAnnotationButton.IsEnabled = selected is not null;
+        CaptureAnnotationAsButton.IsEnabled = selected is not null;
         DeleteAnnotationButton.IsEnabled = selected is not null;
-        RedrawAnnotations();
-        if (selected is not null)
+        if (_editorMode == EditorMode.Edit && !ReferenceEquals(selected, _editorItem))
         {
-            var pixels = selected.Item.Pixels;
-            const int margin = 40;
-            LargePreviewSurface.BringIntoView(new Rect(
-                pixels.X - margin,
-                pixels.Y - margin,
-                pixels.Width + (2 * margin),
-                pixels.Height + (2 * margin)));
+            CloseEditor();
         }
+
+        RedrawAnnotations();
+        UpdateWorkingAreaUi();
+        if (selected is not null && _drag == DragMode.None)
+        {
+            BringAnnotationIntoView(selected);
+        }
+    }
+
+    private void BringAnnotationIntoView(ScreenshotAnnotationItemViewModel item)
+    {
+        var pixels = item.Item.Pixels;
+        var margin = 40 / _zoom;
+        LargePreviewSurface.BringIntoView(new Rect(
+            pixels.X - margin,
+            pixels.Y - margin,
+            pixels.Width + (2 * margin),
+            pixels.Height + (2 * margin)));
+    }
+
+    private void AnnotationList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (SelectedAnnotation is { } selected && e.OriginalSource is DependencyObject source
+            && ItemsControl.ContainerFromElement(AnnotationList, source) is ListBoxItem)
+        {
+            OpenEditorForAnnotation(selected);
+            e.Handled = true;
+        }
+    }
+
+    private void EditAnnotationButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedAnnotation is { } selected)
+        {
+            OpenEditorForAnnotation(selected);
+        }
+    }
+
+    private void CaptureAnnotationButton_Click(object sender, RoutedEventArgs e)
+        => CaptureSelectedAnnotation(saveAs: false);
+
+    private void CaptureAnnotationAsButton_Click(object sender, RoutedEventArgs e)
+        => CaptureSelectedAnnotation(saveAs: true);
+
+    private void CaptureSelectedAnnotation(bool saveAs)
+    {
+        if (SelectedAnnotation is not { } selected || _frame is not { Width: > 0, Height: > 0 } frame)
+        {
+            SetAnnotationStatus("先在列表里选中一个标注。");
+            return;
+        }
+
+        SaveCapture(ScreenshotAnnotationGeometry.CaptureArea(selected.Item, frame.Width, frame.Height), selected.Label, saveAs);
     }
 
     private void DeleteAnnotationButton_Click(object sender, RoutedEventArgs e)
@@ -674,9 +937,14 @@ public partial class DeveloperPreviewWindow
 
     private void DeleteSelectedAnnotation()
     {
-        if (AnnotationList.SelectedItem is not ScreenshotAnnotationItemViewModel selected)
+        if (SelectedAnnotation is not { } selected)
         {
             return;
+        }
+
+        if (ReferenceEquals(_editorItem, selected))
+        {
+            CloseEditor();
         }
 
         var position = _annotations.IndexOf(selected);
@@ -712,6 +980,7 @@ public partial class DeveloperPreviewWindow
             return;
         }
 
+        CloseEditor();
         foreach (var item in _annotations)
         {
             item.PropertyChanged -= OnAnnotationItemChanged;
@@ -764,7 +1033,6 @@ public partial class DeveloperPreviewWindow
 
         var version = _sourceVersion;
         var targets = _annotations.ToArray();
-        var scale = Math.Max(1, frame.Width / 1600d);
         RecognizeAnnotationsButton.IsEnabled = false;
         try
         {
@@ -773,15 +1041,8 @@ public partial class DeveloperPreviewWindow
             {
                 SetAnnotationStatus($"正在识别标注文字 {position + 1}/{targets.Length}…");
                 var item = targets[position].Item;
-                var crop = item.IsPoint
-                    ? ScreenshotAnnotationGeometry.ClampRegionPixels(
-                        item.Pixels.X - (int)(200 * scale),
-                        item.Pixels.Y - (int)(60 * scale),
-                        (int)(400 * scale),
-                        (int)(120 * scale),
-                        frame.Width,
-                        frame.Height)
-                    : item.Pixels;
+                // Regions: the region itself; points: a 400x120 box around the point (same box as 「截图」).
+                var crop = ScreenshotAnnotationGeometry.CaptureArea(item, frame.Width, frame.Height);
                 var result = await Task.Run(() => ocrEngine.Recognize(frame.Crop(crop.X, crop.Y, crop.Width, crop.Height)));
                 if (_closed || version != _sourceVersion)
                 {
@@ -810,6 +1071,84 @@ public partial class DeveloperPreviewWindow
             {
                 RecognizeAnnotationsButton.IsEnabled = true;
             }
+        }
+    }
+
+    // ---- 「截图」: crop to PNG only when asked ------------------------------------------
+
+    /// <summary>
+    /// Crops <paramref name="area"/> of the original picture to PNG: into diagnostics\templates as
+    /// <c>&lt;名称&gt;-yyyyMMdd-HHmmss.png</c>, or wherever the user picks with 「另存为…」. Returns the path.
+    /// </summary>
+    private string? SaveCapture(AnnotationPixelRect area, string? label, bool saveAs)
+    {
+        if (_frame is not { Width: > 0, Height: > 0 } frame)
+        {
+            SetAnnotationStatus("还没有图片。");
+            return null;
+        }
+
+        var crop = ScreenshotAnnotationGeometry.ClampRegionPixels(area.X, area.Y, area.Width, area.Height, frame.Width, frame.Height);
+        var fileName = ScreenshotAnnotationPaths.CreateTemplateFileName(DateTime.Now, label);
+        try
+        {
+            string path;
+            if (saveAs)
+            {
+                var dialog = new SaveFileDialog
+                {
+                    Title = "截图另存为",
+                    Filter = "PNG 图片|*.png",
+                    DefaultExt = ".png",
+                    AddExtension = true,
+                    FileName = fileName
+                };
+                Directory.CreateDirectory(TemplatesRoot);
+                dialog.InitialDirectory = TemplatesRoot;
+                if (dialog.ShowDialog(this) != true)
+                {
+                    return null;
+                }
+
+                path = dialog.FileName;
+            }
+            else
+            {
+                Directory.CreateDirectory(TemplatesRoot);
+                path = ScreenshotAnnotationPaths.UniqueFilePath(TemplatesRoot, fileName);
+            }
+
+            ScreenshotAnnotationRenderer.SavePng(
+                ScreenshotAnnotationRenderer.CreateBitmap(frame.Crop(crop.X, crop.Y, crop.Width, crop.Height)),
+                path);
+            SetAnnotationStatus(string.Create(CultureInfo.InvariantCulture, $"已截图 {crop.Width}x{crop.Height}：{path}"));
+            OnTemplateSaved(path);
+            return path;
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or ArgumentException
+                                              or NotSupportedException
+                                              or InvalidOperationException)
+        {
+            SetAnnotationStatus($"截图保存失败：{exception.Message}");
+            return null;
+        }
+    }
+
+    private void OpenTemplatesFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(TemplatesRoot);
+            Process.Start(new ProcessStartInfo(TemplatesRoot) { UseShellExecute = true });
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or InvalidOperationException
+                                              or Win32Exception)
+        {
+            SetAnnotationStatus($"无法打开截图文件夹：{exception.Message}");
         }
     }
 
@@ -924,27 +1263,7 @@ public partial class DeveloperPreviewWindow
         }
     }
 
-    // ---- keyboard, dirty state, redraw --------------------------------------------------
-
-    /// <summary>Ctrl+S saves anywhere; Delete removes the selected annotation unless a text box has focus.</summary>
-    private bool HandleAnnotationShortcut(KeyEventArgs e)
-    {
-        if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control)
-        {
-            SaveAnnotations();
-            return true;
-        }
-
-        if (e.Key == Key.Delete
-            && Keyboard.FocusedElement is not TextBox
-            && AnnotationList.SelectedItem is ScreenshotAnnotationItemViewModel)
-        {
-            DeleteSelectedAnnotation();
-            return true;
-        }
-
-        return false;
-    }
+    // ---- dirty state, redraw ------------------------------------------------------------
 
     private bool ConfirmDiscardUnsaved(string action)
     {
@@ -986,19 +1305,52 @@ public partial class DeveloperPreviewWindow
     private void RedrawAnnotations()
     {
         UpdateListTitle();
+        UpdateSelectionHandles();
         if (_frame is not { Width: > 0, Height: > 0 } frame)
         {
             AnnotationOverlayImage.Source = null;
             return;
         }
 
-        var highlight = (AnnotationList.SelectedItem as ScreenshotAnnotationItemViewModel)?.Index;
+        var highlight = SelectedAnnotation?.Index;
         AnnotationOverlayImage.Source = ScreenshotAnnotationRenderer.CreateAnnotationOverlay(
             _annotations.Select(item => item.Item).ToArray(),
             frame.Width,
             frame.Height,
             highlight,
-            VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            VisualTreeHelper.GetDpi(this).PixelsPerDip,
+            OverlayDisplayScale);
+    }
+
+    /// <summary>White corner squares on the selected region: drag one to resize, drag inside to move.</summary>
+    private void UpdateSelectionHandles()
+    {
+        SelectionHandlesCanvas.Children.Clear();
+        if (SelectedAnnotation is not { Item.IsPoint: false } selected)
+        {
+            return;
+        }
+
+        var size = 9 / _zoom;
+        var pixels = selected.Item.Pixels;
+        var fill = Brushes.White;
+        var stroke = new SolidColorBrush(Color.FromRgb(11, 19, 28));
+        stroke.Freeze();
+        foreach (var (x, y) in new[] { (pixels.X, pixels.Y), (pixels.Right, pixels.Y), (pixels.X, pixels.Bottom), (pixels.Right, pixels.Bottom) })
+        {
+            var handle = new Rectangle
+            {
+                Width = size,
+                Height = size,
+                Fill = fill,
+                Stroke = stroke,
+                StrokeThickness = 1.2 / _zoom,
+                IsHitTestVisible = false
+            };
+            Canvas.SetLeft(handle, x - (size / 2));
+            Canvas.SetTop(handle, y - (size / 2));
+            SelectionHandlesCanvas.Children.Add(handle);
+        }
     }
 
     private void RedrawSnapshotOverlay()
@@ -1015,11 +1367,18 @@ public partial class DeveloperPreviewWindow
             ShowSnapshotOcrCheckBox.IsChecked == true,
             frame.Width,
             frame.Height,
-            VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            VisualTreeHelper.GetDpi(this).PixelsPerDip,
+            OverlayDisplayScale);
     }
 
     private void UpdateListTitle()
-        => AnnotationListTitleText.Text = $"标注列表（{_annotations.Count}）" + (_isDirty ? " · 未保存" : string.Empty);
+    {
+        AnnotationListTitleText.Text = $"标注列表（{_annotations.Count}）" + (_isDirty ? " · 未保存" : string.Empty);
+        AnnotationListEmptyText.Visibility = _annotations.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        AnnotationListEmptyText.Text = HasImage()
+            ? "还没有标注：在图上拖出区域（或按 P 后单击标点）。"
+            : "还没有图片。";
+    }
 
     private void UpdateSourceUi()
     {
@@ -1058,5 +1417,8 @@ public partial class DeveloperPreviewWindow
     }
 
     private void SetAnnotationStatus(string message)
-        => AnnotationStatusText.Text = message;
+    {
+        AnnotationStatusText.Text = message;
+        SetStatusBar(message);
+    }
 }
