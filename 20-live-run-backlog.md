@@ -834,3 +834,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
 3. 另外：拉黑「压力」把「捞起枷锁…压力增加5」过滤掉了；剩下 2 个里随机选了「询问情况」，没有选「劝森林代行者放弃枷锁随机获得稀有~传说装备」。
 
 **方向（未改代码）**：返回同一选项页时重置事件选项尝试计数（或对「询问/确认信息」类选项不占 2 次上限）；中间那个未识别页（NoConsumer）需要处理（比如点确认/继续）；另外随机选到了询问而不是装备选项 —— 与之前「事件获取装备候选」那个需求相关。
+
+## 需求 · 事件选项点击后文字没变 → 换另一个选项，不要陷入循环（2026-12-29 用户提出）
+
+针对 00:07 那次「询问情况」类事件选项死锁（点了 2 次选中+确认 → 出现中间页 → 回到同一选项页 → 不再重复点击）：
+
+1. **「询问 / 确认信息」类选项不占事件选项次数上限**；或者
+2. **点击事件选项后，发现文字没有变动 → 就点击另一个（没点过的）事件选项**，不要陷入循环。
+
+**代码位置（未改）**：
+- `Kes.Tasks/ChaosModeTask.Event.cs:199` 起的 `if (page.State.PendingEventOptionAttempts >= EventOptionConfirmAttempts)` 分支：
+  只打「事件选项已点击 2 次（选中+确认），不再重复点击，等待页面变化。」并 `return true` → 页面不变就死锁。
+- `ChaosRunState.PendingEventOptionKey / PendingEventOptionAttempts`（`ChaosRunState.cs:41`），`EventOptionConfirmAttempts = 2`（`Event.cs:793`）。
+- 实现思路（待做）：该分支里，若同一选项页的选项文字没变，就清 `PendingEventOption*` 并改点另一个未尝试过的选项（可用 `TriedEventOptionKeys` 记录避免来回换）；或对「询问/确认信息」类选项不设 2 次上限。
+
+**现状**：仅记录需求，未改代码。
