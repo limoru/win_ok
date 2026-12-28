@@ -881,3 +881,37 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
    - 本次**没有**再出现 23:55 那样的 `已点击德朗商店入口，等待商店页面出现` 连续空等（该文案最后出现仍是 23:55），也没有 `画面卡住` 警告。
 
 **结论**：是已记录的既有问题（点击前校验拦休息点击 + leave 路由打断商店入口），**没有新问题**；00:12:40 后流程自行恢复：路线选择 → boss → 战斗 → 00:13:21 战利品页点领取。不需要新增考虑。
+
+## 记录 · 2026-12-29 00:13「复制卡牌」选择页卡住：帧龄守卫 500ms vs 每帧 ~780ms，永远“尚未稳定”
+
+**日志（technical.log）**
+
+```
+00:13:30.233  检测到复制卡牌选择页面
+00:13:30.324  复制卡牌候选：充能特调@(0.267,0.286)，主厨的御用助手@(0.518,0.286)，采摘时刻@(0.770,0.286)
+00:13:30.324  复制卡牌选择页面尚未稳定（帧较旧），本帧不点击，等下一帧再选卡。
+00:13:31.020  检测到复制卡牌选择页面 → … 尚未稳定（帧较旧）… 不点击
+（00:13:31 ~ 00:13:41 每帧都重复：检测到 → 候选 → 尚未稳定，本帧不点击）
+00:13:41.475  画面卡住兜底: 随机点击卡牌「采摘时刻」   (0.770, 0.286)  帧龄=723ms 画面差异=0.0
+00:13:42.378  [warning] 画面卡住，已持续10秒 → 检测到复制卡牌选择页面 → 尚未稳定 → 不点击
+00:13:44.105  画面卡住兜底: 随机点击卡牌「日主厨的御用助手」→ 又是 尚未稳定 → 不点击
+00:13:46.326  点击屏幕事件 → 00:13:49 获得奖励页…
+```
+
+**代码**：`ChaosModeTask.ShopRest.cs:2054` `IsCopyCardFrameFresh(page)`：
+
+```csharp
+private static readonly TimeSpan CopyCardMaxFrameAge = TimeSpan.FromMilliseconds(500);
+private static bool IsCopyCardFrameFresh(ChaosModePage page)
+{
+    var capturedAt = page.Observation.CapturedAt;
+    return capturedAt == default
+           || DateTimeOffset.Now - capturedAt <= CopyCardMaxFrameAge;
+}
+```
+（判断处 `ShopRest.cs:1746`）
+
+**原因**：稳定模式下每帧 ~780ms（wait ~0.3s + ocr ~0.3s + route ~70ms + handle …；`[frame]` 的 dt 在 00:13:30~41 是 ~0.78s 一帧）。
+`Observation.CapturedAt` 是截图时刻，等 OCR+路由+分发到处理器时已经过去 700+ms（日志里 `[click] … 帧龄=723ms`）→ **`Now - CapturedAt <= 500ms` 永远不成立** → 复制卡牌处理器每帧都判“帧较旧、本帧不点击，等下一帧再选卡”→ 一秒一帧地空转，直到 10 秒后触发「画面卡住兜底: 随机点击卡牌」，而兜底点击完还是同一页、同样判“尚未稳定”，直到 00:13:46 页面才离开。
+
+**方向（未改代码）**：`CopyCardMaxFrameAge = 500ms` 比稳定模式的一帧（~780ms）还短，应放宽（如 1.5~2s）或改成用「距本帧被截取的时长/帧序号」判断；至少不该在稳定模式下永远为 false。
