@@ -667,3 +667,45 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
 4. 付费刷新门槛（999）> 当前信用点 142，所以「免费刷新用完 → 不付费 → 结束」，这一步是对的，没毛病，只是前面两次确认太慢。
 
 **方向（未改代码）**：确认弹窗/回商店这段能不能减少一轮识别（如点击免费后直接把确认弹窗的确认也算作同一个 action 的后续），以及休息页 latch 状态下别等「5 帧」直接点离开。判断逻辑本身不用动。
+
+## 分析 · 2026-12-28 23:55 进入休息区时的卡顿：点了「进入商店」后被「离开」路由打掉，白等 10 秒超时
+
+（上一节说的是商店页里的刷新往返；这里说的是**到达休息区、免费休息之后**这一段，约 12.4 秒的卡顿。）
+
+**日志（technical.log / analysis.log，23:55:35 ~ 23:55:53）**
+
+```
+23:55:35.270  检测到休息界面，点击休息 (0.270, 0.753)
+23:55:37.599  休息/冥想确认按钮已出现，本节点不再休息或冥想
+23:55:40.986  休息已完成：免费休息标签已消失，结束等待。
+23:55:40.987  检测到rest特征，但休息区域未找到「免费」，跳过点击休息
+23:55:40.987  检测到德朗商店，且 node_status['shop']=True，进入商店
+23:55:41.197  检测到德朗商店入口，进入商店，点击 (0.364, 0.136)      ← 点了商店入口
+23:55:42.797  检测到离开按钮，点击 (0.942, 0.927)                  ← ★ route=leave（analysis: #559 route=leave）把入口取消了
+23:55:44.304  检测到rest特征，但休息区域未找到「免费」，跳过点击休息
+23:55:44.304  已点击德朗商店入口，等待商店页面出现；本帧不交给离开/跳过。
+23:55:45.114  已点击德朗商店入口，等待商店页面出现；本帧不交给离开/跳过。
+…（连续 9 帧，23:55:44 ~ 23:55:50，每帧 ~0.8s）
+23:55:51.707  检测到德朗商店，且 node_status['shop']=True，进入商店   ← 10 秒超时后才重新识别
+23:55:51.909  检测到德朗商店入口，进入商店，点击 (0.363, 0.133)
+23:55:53.619  检测到德朗商店页面                                   ← 终于进了
+```
+
+**代码原因**：
+
+1. `ChaosModeTask.ShopRest.cs:1234` 的休息处理器在点完商店入口后设了 `AwaitingShopEntry`，
+   并检查 `page.State.IsShopEntryTransitionActive(ShopEntryTransitionTimeout)` → 返回 true（等待商店页出现，不再做别的）。
+2. 但 **`leave` 路由（`ChaosModeTask.Routing.cs:109`）的谓词只有一个**：
+   `page => HasTextAtPoint(page, 0.945, 0.918, "离开")` —— **没有 `!IsShopEntryTransitionActive(...)` 的保护**。
+   （只有 `ShouldHandleGenericSkipPage` 在 `Routing.cs:466` 有 `!page.State.IsShopEntryTransitionActive(...)` 的守卫。）
+3. 23:55:42.797 那一帧 rest 的谓词没命中（`#559 route=leave`），rest 处理器没机会走到“等待商店”的分支 → 轮到 `leave` 路由 → 点了「离开」→ 刚点开的商店入口被打掉，页面回到休息页。
+4. `AwaitingShopEntry` 状态还在，`ShopEntryTransitionTimeout = 10 秒`（`ShopRest.cs:22`）→ 接下来 9 帧都在
+   `已点击德朗商店入口，等待商店页面出现；本帧不交给离开/跳过` 里空等（每帧 ~0.8s，合计 ~7.4s）；
+   直到 23:55:51.197 超时（`ChaosRunState.IsShopEntryTransitionActive`，`ChaosRunState.cs:495`），
+   23:55:51.707 才又识别到商店入口 → 再点 → 23:55:53.619 才进商店。
+
+**结论**：休息区判断本身不慢（rest 特征匹配 83~94%，随即点击休息）；卡顿是
+**「leave」路由没有受 `IsShopEntryTransitionActive` 守卫 → 点「离开」把商店入口的过渡打断 → 白等 10 秒超时**。
+全日志里「已点击德朗商店入口，等待商店页面出现」共 9 条（这次 23:55:44~50 连续 9 帧），「进入商店」点击 10 次，只有这一次出现 “进入后 1 秒又点离开”。
+
+**方向（未改代码）**：给 `leave` 路由（以及其它点击离开/跳过的路由）加上 `!page.State.IsShopEntryTransitionActive(ShopEntryTransitionTimeout)` 守卫，与 `ShouldHandleGenericSkipPage` 一致；或 `BeginShopEntryTransition` 期间直接屏蔽 `leave`/`关闭` 类路由。
