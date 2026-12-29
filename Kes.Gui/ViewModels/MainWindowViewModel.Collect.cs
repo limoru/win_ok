@@ -33,6 +33,12 @@ public sealed partial class MainWindowViewModel
 
     public AppPreferencesStore AppPreferences { get; } = new(AppPreferencesStore.GetDefaultFilePath());
 
+    /// <summary>
+    /// 等待过程截图（diagnostics\collect-frames，所有会话共用）：跟「采集分支预测数据」开关一起开关，
+    /// 总量上限 300 MB；缩小、写盘都在它自己的后台线程。
+    /// </summary>
+    public BranchCollectFrameStore CollectFrames { get; private set; } = null!;
+
     public RelayCommand OpenCollectFolderCommand { get; private set; } = null!;
     public AsyncRelayCommand ExportCollectDataCommand { get; private set; } = null!;
     public RelayCommand OpenCollectExportFolderCommand { get; private set; } = null!;
@@ -50,6 +56,7 @@ public sealed partial class MainWindowViewModel
                 return;
             }
 
+            CollectFrames.IsEnabled = value;
             try
             {
                 AppPreferences.Save(AppPreferences.Current with { CollectBranchPredictionData = value });
@@ -87,6 +94,14 @@ public sealed partial class MainWindowViewModel
         OpenCollectExportFolderCommand = new RelayCommand(OpenCollectExportFolder, () => HasCollectExport);
         AppPreferences.Load();
         _isBranchCollectEnabled = AppPreferences.Current.CollectBranchPredictionData;
+        CollectFrames = new BranchCollectFrameStore(
+            Path.Combine(GetDiagnosticsDirectory(), BranchCollectFrameStore.DirectoryName))
+        {
+            IsEnabled = _isBranchCollectEnabled
+        };
+        CollectFrames.LimitReached += message => PostArchiveLog(message, "warning");
+        CollectFrames.SaveFailed += (path, exception) =>
+            PostArchiveLog($"等待过程截图保存失败（5 分钟内不再提示）：{path} · {exception.Message}", "warning");
         _collectStatusTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
         {
             Interval = CollectStatusInterval
@@ -225,12 +240,17 @@ public sealed partial class MainWindowViewModel
         {
             var logsDirectory = RuntimeLogDirectory;
             var frameSamplesDirectory = FrameSamples.OutputDirectory;
+            var collectFramesDirectory = CollectFrames.Directory;
             var zipPath = Path.Combine(
                 GetDiagnosticsDirectory(),
                 BranchCollectExport.GetExportFileName(DateTime.Now));
-            var result = await Task.Run(() => BranchCollectExport.WriteZip(
-                BranchCollectExport.PlanEntries(logsDirectory, frameSamplesDirectory),
-                zipPath));
+            var (entries, totalBytes) = await Task.Run(() =>
+            {
+                var planned = BranchCollectExport.PlanEntries(logsDirectory, frameSamplesDirectory, collectFramesDirectory);
+                return (planned, BranchCollectExport.TotalBytes(planned));
+            });
+            CollectExportStatusText = BranchCollectExport.FormatPacking(totalBytes, entries.Count);
+            var result = await Task.Run(() => BranchCollectExport.WriteZip(entries, zipPath));
             _lastCollectExportPath = result.ZipPath;
             OnPropertyChanged(nameof(HasCollectExport));
             OpenCollectExportFolderCommand.RaiseCanExecuteChanged();
@@ -277,6 +297,9 @@ public sealed partial class MainWindowViewModel
     }
 
     private void StopBranchCollectTimer() => _collectStatusTimer?.Stop();
+
+    /// <summary>退出时调用：已排队的等待过程截图最多再写 2 秒。</summary>
+    private void DisposeCollectFrames() => CollectFrames?.Dispose();
 
     private static bool IsCollectRecord(string? tag)
         => string.Equals(tag, ChaosModeTask.CollectLogTag, StringComparison.Ordinal);

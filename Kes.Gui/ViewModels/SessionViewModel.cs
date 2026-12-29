@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.IO;
 using Automation.Core.Configuration;
 using Automation.Core.DeveloperTools;
+using Automation.Core.Diagnostics;
 using Automation.Core.Runtime;
 using Automation.Core.Sessions;
 using Automation.Core.Targeting;
@@ -31,7 +32,7 @@ public sealed class SessionLogChangedEventArgs(
     public string? Tag { get; } = tag;
 }
 
-public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITaskLogSink
+public sealed partial class SessionViewModel : ObservableObject, IAsyncDisposable, ITaskLogSink
 {
     public event EventHandler<SessionActivityChangedEventArgs>? ActivityReported;
     public event EventHandler<SessionLogChangedEventArgs>? LogReported;
@@ -50,6 +51,8 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly Func<ITargetProvider> _targetProviderFactory;
     private readonly IFrameSampleArchiveSink? _frameSamples;
+    private readonly IArchiveScreenshotSink? _archiveScreenshots;
+    private readonly IBranchCollectFrameSink? _collectFrames;
     private readonly TaskConfigProfileStore _configProfileStore;
     private readonly SessionSelectionStore? _selectionStore;
     private readonly ITaskModuleCatalog _taskModuleCatalog;
@@ -79,7 +82,9 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
         ITaskModuleCatalog? taskModuleCatalog = null,
         TimeSpan? taskPollInterval = null,
         IFrameSampleArchiveSink? frameSamples = null,
-        SessionSelectionStore? selectionStore = null)
+        SessionSelectionStore? selectionStore = null,
+        IArchiveScreenshotSink? archiveScreenshots = null,
+        IBranchCollectFrameSink? collectFrames = null)
     {
         SessionId = sessionId;
         Binding = binding;
@@ -91,6 +96,8 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
             ?? throw new ArgumentNullException(nameof(configProfileStore));
         _selectionStore = selectionStore;
         _frameSamples = frameSamples;
+        _archiveScreenshots = archiveScreenshots;
+        _collectFrames = collectFrames;
         _taskModuleCatalog = taskModuleCatalog ?? TaskModuleCatalog.Instance;
         _taskPlanResolver = new TaskPlanResolver(_taskModuleCatalog);
         TaskModules = _taskModuleCatalog.GetDescriptors()
@@ -227,6 +234,7 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
             {
                 OnPropertyChanged(nameof(StateLabel));
                 OnPropertyChanged(nameof(CanChangeTaskPlan));
+                NotifyStatusChanged();
             }
         }
     }
@@ -261,6 +269,7 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
             OnPropertyChanged(nameof(HasActivityProgress));
             OnPropertyChanged(nameof(ActivityStatusLabel));
             OnPropertyChanged(nameof(ActivityUpdatedText));
+            NotifyStatusChanged();
         }
     }
 
@@ -315,7 +324,7 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
     public bool HasTargetSession => _targetSession is not null;
     public ITargetSession? TargetSession => _targetSession;
 
-    public async Task StartAsync(CancellationToken cancellationToken = default)
+    private async Task StartCoreAsync(CancellationToken cancellationToken)
     {
         await _lifecycleGate.WaitAsync(cancellationToken);
         try
@@ -419,20 +428,9 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
         }
     }
 
-    public void Pause()
-    {
-        if (State != SessionState.Running)
-        {
-            return;
-        }
-
-        _taskCoordinator?.Pause();
-        MarkPaused("会话已暂停");
-    }
-
-    public async Task StopAsync(
-        CancellationToken cancellationToken = default,
-        string? reason = null)
+    private async Task StopCoreAsync(
+        CancellationToken cancellationToken,
+        string? reason)
     {
         await _lifecycleGate.WaitAsync(cancellationToken);
         try
@@ -524,7 +522,9 @@ public sealed class SessionViewModel : ObservableObject, IAsyncDisposable, ITask
             stopRequestSink: new TaskStopRequestSink(this, generation),
             pauseRequestSink: new TaskPauseRequestSink(this, generation),
             frameSamples: _frameSamples,
-            runId: runId);
+            runId: runId,
+            archiveScreenshots: _archiveScreenshots,
+            collectFrames: _collectFrames);
         var coordinator = new SessionTaskCoordinator(
             resolution.Plan.Modules,
             context,

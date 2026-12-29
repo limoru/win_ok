@@ -4,7 +4,11 @@ using Automation.Core.Targeting;
 
 namespace Automation.Targets.Windows;
 
-internal sealed class WindowsInputDispatcher : IInputSink
+/// <remarks>
+/// 批次 W7：每次输入分段计时（等串行锁、找窗口、PostMessage / 前台 SendInput），成功发出后放进
+/// <see cref="LastCall"/>。只多读 Stopwatch，发送顺序和时机不变。
+/// </remarks>
+internal sealed class WindowsInputDispatcher : IInputSink, IInputDiagnosticsProvider
 {
     private const uint WmKeyDown = 0x0100;
     private const uint WmKeyUp = 0x0101;
@@ -21,12 +25,14 @@ internal sealed class WindowsInputDispatcher : IInputSink
     private const uint KeyEventUnicode = 0x0004;
     private const int SwRestore = 9;
 
-    private readonly Func<nint> _resolveWindowHandle;
+    private readonly WindowHandleResolver _resolveWindowHandle;
     private readonly WindowsInputBackend _backend;
     private readonly SemaphoreSlim _operationGate = new(1, 1);
+    private InputCallStats? _lastCall;
+    private long _calls;
 
     public WindowsInputDispatcher(
-        Func<nint> resolveWindowHandle,
+        WindowHandleResolver resolveWindowHandle,
         WindowsInputBackend backend)
     {
         _resolveWindowHandle = resolveWindowHandle
@@ -34,14 +40,19 @@ internal sealed class WindowsInputDispatcher : IInputSink
         _backend = backend;
     }
 
+    public InputCallStats? LastCall => Volatile.Read(ref _lastCall);
+
     public async ValueTask ClickAsync(
         RelativePoint point,
         CancellationToken cancellationToken = default)
     {
+        var timer = new InputCallTimer(InputCallKinds.Click);
         await _operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        timer.GateAcquired();
         try
         {
-            var windowHandle = ResolveWindowHandle();
+            var windowHandle = ResolveWindowHandle(timer.Resolve);
+            timer.Resolved();
 
             if (ShouldUsePostMessage())
             {
@@ -52,18 +63,38 @@ internal sealed class WindowsInputDispatcher : IInputSink
                             ToClientPoint(windowHandle, point),
                             cancellationToken)
                         .ConfigureAwait(false);
+                    Complete(timer, foreground: false);
                     return;
                 }
                 catch (Exception exception) when (CanFallbackToForeground(exception))
                 {
+                    timer.PostFailed();
                 }
             }
 
             await ForegroundClickAsync(windowHandle, point, cancellationToken).ConfigureAwait(false);
+            Complete(timer, foreground: true);
         }
         finally
         {
             _operationGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 输入已经发出：记下这次的分段耗时（在串行锁里，序号与发送顺序一致）。PostMessage 分支在它的 try 里调用，
+    /// 所以这里绝不抛异常：计时出错也不能被当成发送失败、再退回前台发一次。
+    /// </summary>
+    private void Complete(InputCallTimer timer, bool foreground)
+    {
+        try
+        {
+            var sequence = Interlocked.Increment(ref _calls);
+            Volatile.Write(ref _lastCall, foreground ? timer.SentForeground(sequence) : timer.Posted(sequence));
+        }
+        catch
+        {
+            // 只是诊断数据。
         }
     }
 
@@ -78,10 +109,13 @@ internal sealed class WindowsInputDispatcher : IInputSink
             throw new ArgumentOutOfRangeException(nameof(duration));
         }
 
+        var timer = new InputCallTimer(InputCallKinds.Swipe);
         await _operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        timer.GateAcquired();
         try
         {
-            var windowHandle = ResolveWindowHandle();
+            var windowHandle = ResolveWindowHandle(timer.Resolve);
+            timer.Resolved();
             if (ShouldUsePostMessage())
             {
                 try
@@ -93,10 +127,12 @@ internal sealed class WindowsInputDispatcher : IInputSink
                             duration,
                             cancellationToken)
                         .ConfigureAwait(false);
+                    Complete(timer, foreground: false);
                     return;
                 }
                 catch (Exception exception) when (CanFallbackToForeground(exception))
                 {
+                    timer.PostFailed();
                 }
             }
 
@@ -107,6 +143,7 @@ internal sealed class WindowsInputDispatcher : IInputSink
                     duration,
                     cancellationToken)
                 .ConfigureAwait(false);
+            Complete(timer, foreground: true);
         }
         finally
         {
@@ -124,26 +161,39 @@ internal sealed class WindowsInputDispatcher : IInputSink
             return;
         }
 
+        var timer = new InputCallTimer(InputCallKinds.Scroll);
         await _operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        timer.GateAcquired();
         try
         {
-            var windowHandle = ResolveWindowHandle();
+            var windowHandle = ResolveWindowHandle(timer.Resolve);
+            timer.Resolved();
             var delta = wheelNotches * 120;
             var screenPoint = ToScreenPoint(windowHandle, point);
             if (ShouldUsePostMessage())
             {
                 try
                 {
+                    // Move the game's pointer to the scroll point first (client coordinates), the
+                    // same as Python _scroll_card_page (move_relative, then scroll_relative). The
+                    // game scrolls whatever is under the last WM_MOUSEMOVE, not the point in the
+                    // wheel message: live run 2026-12-28/29, every wheel sent while the last click
+                    // was on a footer button (0.921, 0.931 / 0.501, 0.932) left the card list
+                    // untouched (mae 0.0-0.5), every wheel after a click inside the list scrolled it.
+                    PostMessageOrThrow(windowHandle, WmMouseMove, 0, MakeLParam(ToClientPoint(windowHandle, point)));
                     var wParam = (long)((uint)(ushort)delta << 16);
                     PostMessageOrThrow(windowHandle, WmMouseWheel, wParam, MakeLParam(screenPoint));
+                    Complete(timer, foreground: false);
                     return;
                 }
                 catch (Exception exception) when (CanFallbackToForeground(exception))
                 {
+                    timer.PostFailed();
                 }
             }
 
             ForegroundScrollAsync(windowHandle, screenPoint, delta);
+            Complete(timer, foreground: true);
         }
         finally
         {
@@ -155,10 +205,13 @@ internal sealed class WindowsInputDispatcher : IInputSink
         InputKey key,
         CancellationToken cancellationToken = default)
     {
+        var timer = new InputCallTimer(InputCallKinds.Key);
         await _operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        timer.GateAcquired();
         try
         {
-            var windowHandle = ResolveWindowHandle();
+            var windowHandle = ResolveWindowHandle(timer.Resolve);
+            timer.Resolved();
             var virtualKey = ToVirtualKey(key);
 
             if (ShouldUsePostMessage())
@@ -166,14 +219,17 @@ internal sealed class WindowsInputDispatcher : IInputSink
                 try
                 {
                     PostMessageKey(windowHandle, virtualKey);
+                    Complete(timer, foreground: false);
                     return;
                 }
                 catch (Exception exception) when (CanFallbackToForeground(exception))
                 {
+                    timer.PostFailed();
                 }
             }
 
             ForegroundSendKey(windowHandle, virtualKey);
+            Complete(timer, foreground: true);
         }
         finally
         {
@@ -186,24 +242,30 @@ internal sealed class WindowsInputDispatcher : IInputSink
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(text);
+        var timer = new InputCallTimer(InputCallKinds.Text);
         await _operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        timer.GateAcquired();
         try
         {
-            var windowHandle = ResolveWindowHandle();
+            var windowHandle = ResolveWindowHandle(timer.Resolve);
+            timer.Resolved();
 
             if (ShouldUsePostMessage())
             {
                 try
                 {
                     PostMessageText(windowHandle, text);
+                    Complete(timer, foreground: false);
                     return;
                 }
                 catch (Exception exception) when (CanFallbackToForeground(exception))
                 {
+                    timer.PostFailed();
                 }
             }
 
             ForegroundSendText(windowHandle, text);
+            Complete(timer, foreground: true);
         }
         finally
         {
@@ -217,9 +279,9 @@ internal sealed class WindowsInputDispatcher : IInputSink
     private bool ShouldUsePostMessage()
         => _backend is WindowsInputBackend.Auto or WindowsInputBackend.PostMessage;
 
-    private nint ResolveWindowHandle()
+    private nint ResolveWindowHandle(WindowResolveTrace trace)
     {
-        var windowHandle = _resolveWindowHandle();
+        var windowHandle = _resolveWindowHandle(trace);
         if (windowHandle == 0 || !IsWindow(windowHandle))
         {
             throw new InvalidOperationException("The target window is no longer available.");

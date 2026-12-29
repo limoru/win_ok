@@ -9,8 +9,10 @@ public sealed partial class ChaosModeTask
     [ChaosFeatureRoutes("通用操作")]
     private static FrameRoute<ChaosModePage>[] GenericFeatureRoutes() =>
     [
+        // 批次 W2：商店入口过渡期间不点「关闭」（与 leave、skip 一样，见 IsShopEntryTransitionPending）。
         Route("close-button", 120,
-                page => HasTextAtPoint(page, 0.512, 0.929, "关闭"),
+                page => !IsShopEntryTransitionPending(page)
+                        && HasTextAtPoint(page, 0.512, 0.929, "关闭"),
                 HandleCloseButtonAsync),
         Route("skip", 490,
                 ShouldHandleGenericSkipPage,

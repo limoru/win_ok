@@ -151,7 +151,8 @@ public sealed class ChaosModeTaskScreenshotFrameBusTests
         var scroll = Assert.Single(input.Scrolls);
         Assert.InRange(scroll.Point.X, 0.250, 0.252);
         Assert.InRange(scroll.Point.Y, 0.734, 0.736);
-        Assert.Equal(-3, scroll.WheelNotches);
+        // 批次 W1：卡牌列表一次滚 9 格。
+        Assert.Equal(-9, scroll.WheelNotches);
         Assert.Empty(input.Clicks);
         Assert.Equal(0, task.RunState.PendingRemovedCardCount);
         Assert.Equal(0, task.RunState.RemovedCardCount);

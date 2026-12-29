@@ -36,7 +36,7 @@ public sealed class BranchCollectRecorderTests(ITestOutputHelper output)
             "简体中文",
             "不朽的假说"));
 
-        Assert.StartsWith("{\"k\":\"run\",\"v\":1,", line, StringComparison.Ordinal);
+        Assert.StartsWith("{\"k\":\"run\",\"v\":2,", line, StringComparison.Ordinal);
         using var document = JsonDocument.Parse(line);
         var root = document.RootElement;
         Assert.Equal(
@@ -100,11 +100,13 @@ public sealed class BranchCollectRecorderTests(ITestOutputHelper output)
         using var document = JsonDocument.Parse(line);
         var root = document.RootElement;
         Assert.Equal(
+            // 批次 W7：nLines 之后加了 cap（抓帧耗时细分，测试替身没有时为 null）。
             ["k", "v", "t", "sid", "run", "seq", "w", "h", "stable", "src", "route", "routes", "pub", "fp", "chg",
-             "wait", "ocr", "det", "rec", "routeMs", "pred", "boxes", "nLines", "prev", "lines"],
+             "wait", "ocr", "det", "rec", "routeMs", "pred", "boxes", "nLines", "cap", "prev", "lines"],
             root.EnumerateObject().Select(property => property.Name).ToArray());
         Assert.Equal("frame", root.GetProperty("k").GetString());
-        Assert.Equal(1, root.GetProperty("v").GetInt32());
+        // 批次 W6：格式版本 2（加了 settle 记录，frame 字段不变）。
+        Assert.Equal(2, root.GetProperty("v").GetInt32());
         Assert.Equal(BranchCollectFormat.FormatTimestamp(BaseTime), root.GetProperty("t").GetString());
         Assert.Equal("sid", root.GetProperty("sid").GetString());
         Assert.Equal("run", root.GetProperty("run").GetString());
@@ -232,10 +234,11 @@ public sealed class BranchCollectRecorderTests(ITestOutputHelper output)
             0.98766,
             true));
 
-        Assert.StartsWith("{\"k\":\"action\",\"v\":1,", line, StringComparison.Ordinal);
+        Assert.StartsWith("{\"k\":\"action\",\"v\":2,", line, StringComparison.Ordinal);
         var root = Parse(line);
         Assert.Equal(
-            ["k", "v", "t", "sid", "run", "seq", "route", "key", "action", "raw", "x", "y", "expectCenter"],
+            // 批次 W7：expectCenter 之后加了 in（输入耗时细分，拿不到时为 null）。
+            ["k", "v", "t", "sid", "run", "seq", "route", "key", "action", "raw", "x", "y", "expectCenter", "in"],
             root.EnumerateObject().Select(property => property.Name).ToArray());
         Assert.Equal(BranchCollectFormat.FormatTimestamp(BaseTime), root.GetProperty("t").GetString());
         Assert.Equal(42, root.GetProperty("seq").GetInt64());

@@ -156,6 +156,326 @@ public sealed partial class ChaosModeTask
     private static T RandomChoice<T>(ChaosModePage page, IReadOnlyList<T> items)
         => items[page.State.EquipmentRandom.Next(items.Count)];
 
+    /// <summary>认不全 3 行主战员时多等几帧再分配（安装页动画还没停，等级标签可能没全匹配上）。</summary>
+    private const string TeammateRowsMissKey = "equipment-teammate-rows";
+
+    /// <summary>⚙「不需要的装备分给队友」（C# 新增，默认开）。</summary>
+    private static bool IsUnneededEquipmentToTeammateEnabled(ChaosModePage page)
+        => page.Context.GetTaskConfig(ChaosEquipmentLogic.UnneededEquipmentToTeammateKey, true);
+
+    /// <summary>
+    /// 有意差异（实机 2026-12-28 23:38:17「刷存档主战员不需要的装备直接点击「提炼」」，用户 2026-12-29 要求）：
+    /// 获得装备页面（非购买页）上刷存档主战员不需要的装备，分给其他主战员而不是提炼。选人规则见
+    /// <see cref="ChaosEquipmentLogic.ChooseTeammate"/>；点的位置与其他主战员分支相同 (0.756, 该行等级标签中心 y)，
+    /// 点完后走已有的确认等待（<see cref="BeginEquipmentInstallConfirmation"/>），不改刷存档主战员的装备位记录。
+    /// </summary>
+    /// <returns>
+    /// <c>Handled = true</c>：本帧已处理（点了队友，或点击被画面校验拦下 / 等主战员行认全），处理器返回 true；
+    /// <c>Handled = false</c>：没人能接收，<c>FallbackReason</c> 写原因，调用方退回「提炼」。
+    /// </returns>
+    private static async ValueTask<(bool Handled, string FallbackReason)> TryGiveUnneededEquipmentToTeammateAsync(
+        ChaosModePage page,
+        IReadOnlyList<OcrTextLine> memberTags,
+        int targetIndex,
+        ChaosEquipmentCandidate candidate,
+        bool candidateUnique,
+        string currentName,
+        string installReason,
+        CancellationToken cancellationToken)
+    {
+        var state = page.State;
+        var candidateKey = $"{candidate.Slot}|{candidate.OcrName}";
+        if (!string.Equals(state.TeammateEquipmentCandidateKey, candidateKey, StringComparison.Ordinal))
+        {
+            state.ResetTeammateEquipment();
+            state.ResetRecognitionMiss(TeammateRowsMissKey);
+            state.TeammateEquipmentCandidateKey = candidateKey;
+        }
+
+        if (memberTags.Count < 3)
+        {
+            var waitRounds = Math.Clamp(
+                page.Context.GetTaskConfig(ChaosModeConfigSchema.RecognitionFallbackWaitRoundsKey, 2),
+                1,
+                10);
+            var missCount = state.IncrementRecognitionMiss(TeammateRowsMissKey);
+            if (missCount <= waitRounds)
+            {
+                page.Context.LogInfo(
+                    $"安装装备界面只认出{memberTags.Count}名主战员，等待下一帧再分配不需要的装备（{missCount}/{waitRounds}）。",
+                    "warning");
+                return (true, string.Empty);
+            }
+        }
+
+        state.ResetRecognitionMiss(TeammateRowsMissKey);
+        var memberQualities = new IReadOnlyList<string?>[memberTags.Count];
+        for (var index = 0; index < memberTags.Count; index++)
+        {
+            if (index == targetIndex)
+            {
+                memberQualities[index] = [];
+                continue;
+            }
+
+            var (centerX, centerY) = LevelTagCenter(page, memberTags[index]);
+            var qualities = ChaosEquipmentLogic.MemberEquipmentQualities(page.Frame, centerX, centerY)
+                .Select(reading => reading.Quality)
+                .ToArray();
+            memberQualities[index] = qualities;
+            page.Context.LogDebug(
+                $"第{index + 1}号主战员装备位取色: "
+                + string.Join(
+                    "，",
+                    qualities.Select((quality, slot) =>
+                        $"{slot + 1}号位={(quality is null ? "未知" : quality.Length == 0 ? "未安装" : quality)}")));
+        }
+
+        var choice = ChaosEquipmentLogic.ChooseTeammate(
+            memberQualities,
+            targetIndex,
+            candidate.Slot,
+            candidateUnique,
+            state.TeammateEquipmentRejectedMembers);
+        if (choice.MemberIndex is not int memberIndex)
+        {
+            return (false, choice.Reason);
+        }
+
+        var clickY = LevelTagCenter(page, memberTags[memberIndex]).Y;
+        page.Context.LogInfo(
+            $"{candidate.Slot + 1}号位装备「{candidate.Name}」刷存档主战员不需要（当前装备「{currentName}」，{installReason}），"
+            + $"分给第{memberIndex + 1}号主战员（{choice.Reason}）",
+            "activity");
+        await ClickPointAsync(
+                page,
+                new RelativePoint(0.756, clickY),
+                $"不需要的装备分给第{memberIndex + 1}号主战员",
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (state.LastClickBlocked)
+        {
+            page.Context.LogInfo(
+                "主战员选择点击被画面校验拦下，本帧不记录选人、不进入确认阶段，等待下一帧重新选择主战员。",
+                "warning");
+            return (true, string.Empty);
+        }
+
+        state.PendingTeammateEquipmentMember = memberIndex;
+        state.TeammateEquipmentGreyConfirmFrames = 0;
+        BeginEquipmentInstallConfirmation(page);
+        return (true, string.Empty);
+    }
+
+    /// <summary>
+    /// 点了队友那一行后确认按钮为灰色：第 1 帧先不下结论，再等一帧。实机 2026-12-29 00:11:20–00:11:24（帧 #33→#36→#37）：
+    /// 点主战员后 1 秒截的第一帧画面还没显示选中（OCR 与点击前相同），灰色确认被当成「没选中」，下一帧才显示选中。
+    /// 只用于「不需要的装备分给队友」；刷存档主战员接收装备的确认流程不变。
+    /// </summary>
+    /// <returns>true：本帧等待（处理器返回 true）；false：按已有逻辑判定没选中。</returns>
+    private static bool ShouldWaitForTeammateConfirm(ChaosModePage page)
+    {
+        var state = page.State;
+        if (state.PendingTeammateEquipmentMember is not int member)
+        {
+            return false;
+        }
+
+        state.TeammateEquipmentGreyConfirmFrames++;
+        if (state.TeammateEquipmentGreyConfirmFrames >= 2)
+        {
+            return false;
+        }
+
+        page.Context.LogInfo(
+            $"选中第{member + 1}号主战员后确认按钮仍为灰色，可能画面还没刷新，再等一帧。",
+            "activity");
+        return true;
+    }
+
+    /// <summary>
+    /// 安装确认结束时调用（<see cref="CompleteEquipmentInstallAttempt"/>）：装上了就清空记录；
+    /// 没装上、且这次是「不需要的装备分给队友」点的那一行，就把这一行记为本件装备不能接收，下次选别人或退回「提炼」。
+    /// </summary>
+    private static void EndTeammateEquipmentAttempt(ChaosModePage page, bool installed)
+    {
+        var state = page.State;
+        if (installed)
+        {
+            state.ResetTeammateEquipment();
+            return;
+        }
+
+        if (state.PendingTeammateEquipmentMember is int member)
+        {
+            state.PendingTeammateEquipmentMember = null;
+            state.TeammateEquipmentGreyConfirmFrames = 0;
+            state.TeammateEquipmentRejectedMembers.Add(member);
+            page.Context.LogInfo(
+                $"第{member + 1}号主战员没能接收这件装备，本件不再分给他。",
+                "warning");
+        }
+    }
+
+    /// <summary>
+    /// 不在等确认时，画面已经离开装备页（路由不是 equipment）就清掉「分给队友」的失败记录，
+    /// 避免下一件同名装备沿用这一件的结论。只有记录非空时才解析路由。
+    /// </summary>
+    private void ForgetTeammateEquipmentAfterLeavingInstallPage(ChaosModePage page)
+    {
+        if (page.State.TeammateEquipmentCandidateKey.Length == 0)
+        {
+            return;
+        }
+
+        var route = _frameRouter.Resolve(page);
+        if (route is null || string.Equals(route.Id, "equipment", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        page.State.ResetTeammateEquipment();
+    }
+
+    // ------------------------------------------------------------------
+    // 批次 W5（实机 2026-12-29 00:11:20–24，W4 报告 1.1 节末）：点刷存档主战员那一行后第一帧画面滞后。
+    // 00:11:20 点第 3 号那一行 → 1 秒后的帧 #36 和点击前完全一样，确认按钮判为灰色 →「回到选人重新选择」并回退装备记录
+    // → 帧 #37 第 3 行已选中（出现「+30」），选中高亮让该行 1 号位取色变成「传说」→「品质史诗不高于传说」→ 需要的装备被提炼。
+    // 改法：① 点人后第一帧灰色先再等一帧（同队友分支 ShouldWaitForTeammateConfirm）；② 确认没成功、回到选人时
+    // 沿用点击前的决定，不按选中高亮改变后的取色重新判定品质（同一件装备最多再点 MaxTargetInstallDecisionReuses 次）。
+    // 有意差异（实机 2026-12-28）：Python 每帧都按实时颜色重新判定。
+    // ------------------------------------------------------------------
+
+    /// <summary>同一件装备沿用点击前的决定最多再点几次刷存档主战员那一行（之后按当前画面重新判定）。</summary>
+    private const int MaxTargetInstallDecisionReuses = 2;
+
+    private static string TargetInstallCandidateKey(ChaosEquipmentCandidate candidate)
+        => $"{candidate.Slot}|{candidate.OcrName}";
+
+    /// <summary>点了要装给的那一行（点击没被拦）之后记下决定，并重置灰色确认计数。</summary>
+    private static void RememberTargetInstallDecision(
+        ChaosModePage page,
+        ChaosEquipmentCandidate candidate,
+        int memberIndex,
+        string targetLabel,
+        string currentName,
+        string currentQuality,
+        string reason)
+    {
+        var key = TargetInstallCandidateKey(candidate);
+        var previous = page.State.TargetInstallDecision;
+        var reuses = previous is not null
+                     && string.Equals(previous.CandidateKey, key, StringComparison.Ordinal)
+                     && previous.MemberIndex == memberIndex
+            ? previous.Reuses + 1
+            : 0;
+        page.State.TargetInstallDecision = new EquipmentTargetInstallDecision(
+            key,
+            memberIndex,
+            targetLabel,
+            candidate.Name,
+            candidate.Priority,
+            candidate.Rank,
+            currentName,
+            currentQuality,
+            reason,
+            reuses);
+        page.State.TargetInstallGreyConfirmFrames = 0;
+    }
+
+    /// <summary>
+    /// 回到选人（不在等确认）时：同一件装备、要装给的还是同一行，就返回点击前的决定，调用方不再按实时颜色刷新装备位、
+    /// 不重新判定品质；别的情况清掉记录返回 null，按原逻辑判定。
+    /// </summary>
+    private static EquipmentTargetInstallDecision? TryReuseTargetInstallDecision(
+        ChaosModePage page,
+        ChaosEquipmentCandidate candidate,
+        int? preferredMemberIndex,
+        bool isPurchasePage)
+    {
+        var decision = page.State.TargetInstallDecision;
+        if (decision is null)
+        {
+            return null;
+        }
+
+        if (isPurchasePage
+            || preferredMemberIndex != decision.MemberIndex
+            || !string.Equals(decision.CandidateKey, TargetInstallCandidateKey(candidate), StringComparison.Ordinal))
+        {
+            page.State.ResetTargetInstallDecision();
+            return null;
+        }
+
+        if (decision.Reuses >= MaxTargetInstallDecisionReuses)
+        {
+            page.Context.LogInfo(
+                $"{candidate.Slot + 1}号位装备「{decision.CandidateName}」已按点击前的决定点了{decision.Reuses + 1}次{decision.TargetLabel}仍没装上，这次按当前画面重新判定。",
+                "warning");
+            page.State.ResetTargetInstallDecision();
+            return null;
+        }
+
+        page.Context.LogInfo(
+            $"{candidate.Slot + 1}号位装备「{decision.CandidateName}」刚才已决定装给{decision.TargetLabel}、点了那一行但没确认成功：沿用点击前的决定（原因={decision.Reason}），"
+            + "不按选中高亮后的装备位取色重新判定品质。",
+            "activity");
+        return decision;
+    }
+
+    /// <summary>
+    /// 点了刷存档主战员那一行后确认按钮为灰色：第 1 帧先不下结论，再等一帧（点击后第一帧画面可能还没刷新）。
+    /// </summary>
+    /// <returns>true：本帧等待（处理器返回 true）；false：按已有逻辑判定没选中。</returns>
+    private static bool ShouldWaitForTargetMemberConfirm(ChaosModePage page)
+    {
+        var state = page.State;
+        if (state.PendingTeammateEquipmentMember is not null || state.TargetInstallDecision is not { } decision)
+        {
+            return false;
+        }
+
+        state.TargetInstallGreyConfirmFrames++;
+        if (state.TargetInstallGreyConfirmFrames >= 2)
+        {
+            return false;
+        }
+
+        page.Context.LogInfo(
+            $"选中{decision.TargetLabel}后确认按钮仍为灰色，可能画面还没刷新，再等一帧。",
+            "activity");
+        return true;
+    }
+
+    /// <summary>安装确认结束时调用（<see cref="CompleteEquipmentInstallAttempt"/>）：装上了就清空决定；没装上只重置灰色计数。</summary>
+    private static void EndTargetInstallAttempt(ChaosModePage page, bool installed)
+    {
+        if (installed)
+        {
+            page.State.ResetTargetInstallDecision();
+            return;
+        }
+
+        page.State.TargetInstallGreyConfirmFrames = 0;
+    }
+
+    /// <summary>不在等确认时，画面已经离开装备页（路由不是 equipment）就清掉点击前的决定。只有记录非空时才解析路由。</summary>
+    private void ForgetTargetInstallDecisionAfterLeavingInstallPage(ChaosModePage page)
+    {
+        if (page.State.TargetInstallDecision is null)
+        {
+            return;
+        }
+
+        var route = _frameRouter.Resolve(page);
+        if (route is null || string.Equals(route.Id, "equipment", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        page.State.ResetTargetInstallDecision();
+    }
+
     /// <summary>
     /// 商店批次（Python handle_shop）实现：购买装备页面出现时，把 task._shop_pending_item 移入
     /// task._shop_inspected_items 并清空（utils.py:3227-3232，#19 商店之后不再点开这件）。

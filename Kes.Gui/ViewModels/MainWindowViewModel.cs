@@ -123,26 +123,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         AddSelectedTargetCommand = _addSelectedTargetCommand;
         RemoveSelectedSessionCommand = _removeSelectedSessionCommand;
         StartAllCommand = new AsyncRelayCommand(StartAllSessionsAsync, () => Sessions.Count > 0);
-        PauseAllCommand = new RelayCommand(PauseAllSessions, () => Sessions.Count > 0);
+        PauseAllCommand = new AsyncRelayCommand(PauseAllSessionsAsync, () => Sessions.Count > 0);
+        // 按钮可用状态跟着会话状态走（SessionStatusPresentation）：点下后立刻显示「启动中…」等并禁用，
+        // 会话状态变化时 OnSessionPropertyChanged 刷新。
         StartSessionCommand = new AsyncRelayCommand(
-            parameter => RunSessionCommandAsync(parameter, session => session.StartAsync(), "已启动"),
-            CanRunSessionCommand);
+            parameter => RunSessionCommandAsync(parameter, session => session.StartAsync(), "启动"),
+            parameter => CanRunSessionCommand(parameter, SessionCommandKind.Start));
         PauseSessionCommand = new AsyncRelayCommand(
-            parameter => RunSessionCommandAsync(
-                parameter,
-                session =>
-                {
-                    session.Pause();
-                    return Task.CompletedTask;
-                },
-                "已暂停"),
-            CanRunSessionCommand);
+            parameter => RunSessionCommandAsync(parameter, session => session.PauseAsync(), "暂停"),
+            parameter => CanRunSessionCommand(parameter, SessionCommandKind.Pause));
         StopSessionCommand = new AsyncRelayCommand(
             parameter => RunSessionCommandAsync(
                 parameter,
                 session => session.StopAsync(reason: "界面命令：停止按钮"),
-                "已停止"),
-            CanRunSessionCommand);
+                "停止"),
+            parameter => CanRunSessionCommand(parameter, SessionCommandKind.Stop));
         ExportDiagnosticsCommand = new RelayCommand(ExportDiagnostics);
         OpenDiagnosticsFolderCommand = new RelayCommand(OpenDiagnosticsFolder);
         ClearLogsCommand = new RelayCommand(Logs.Clear);
@@ -206,7 +201,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     public RelayCommand AddSelectedTargetCommand { get; }
     public AsyncRelayCommand RemoveSelectedSessionCommand { get; }
     public AsyncRelayCommand StartAllCommand { get; }
-    public RelayCommand PauseAllCommand { get; }
+    public AsyncRelayCommand PauseAllCommand { get; }
     public AsyncRelayCommand StartSessionCommand { get; }
     public AsyncRelayCommand PauseSessionCommand { get; }
     public AsyncRelayCommand StopSessionCommand { get; }
@@ -590,6 +585,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
         _initialized = true;
         _ = StartBranchCollectMaintenanceAsync();
+        StartArchiveScreenshotMaintenance();
         await RefreshTargetsAsync(false);
         _monitorTask = MonitorTargetsAsync(_monitorCancellation.Token);
     }
@@ -609,10 +605,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         {
             session.ActivityReported -= OnSessionActivityReported;
             session.LogReported -= OnSessionLogReported;
+            session.PropertyChanged -= OnSessionPropertyChanged;
             await session.DisposeAsync();
         }
 
         FrameSamples.Dispose();
+        DisposeCollectFrames();
         _monitorCancellation.Cancel();
 
         if (_monitorTask is not null)
@@ -987,10 +985,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             CreateSessionProvider,
             ConfigProfileStore,
             frameSamples: FrameSamples,
-            selectionStore: SessionSelections);
+            selectionStore: SessionSelections,
+            archiveScreenshots: ArchiveScreenshots,
+            collectFrames: CollectFrames);
 
         session.ActivityReported += OnSessionActivityReported;
         session.LogReported += OnSessionLogReported;
+        session.PropertyChanged += OnSessionPropertyChanged;
         session.UpdateMessage($"已绑定：{candidate.DisplayName}");
         Sessions.Add(session);
         AppendLog("session", $"{sessionId} <- {candidate.DisplayName}");
@@ -1007,6 +1008,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
         session.ActivityReported -= OnSessionActivityReported;
         session.LogReported -= OnSessionLogReported;
+        session.PropertyChanged -= OnSessionPropertyChanged;
         await session.DisposeAsync();
         Sessions.Remove(session);
         SelectedSession = Sessions.FirstOrDefault();
@@ -1069,6 +1071,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             return;
         }
 
+        // 存档记录（「存储数据收集完成」页面每次一行 JSON）只写 logs\archives，同样原样写入。
+        if (IsArchiveRecord(eventArgs.Tag))
+        {
+            WriteArchiveRecord(eventArgs.Message);
+            return;
+        }
+
         AppendLog(
             eventArgs.Source,
             $"{session.SessionId} · {eventArgs.Message}",
@@ -1107,18 +1116,19 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         AppendLog("session", "全部会话已完成启动检查。");
     }
 
-    private void PauseAllSessions()
+    private async Task PauseAllSessionsAsync()
     {
-        foreach (var session in Sessions)
-        {
-            session.Pause();
-        }
+        await Task.WhenAll(Sessions.ToArray().Select(session => session.PauseAsync()));
 
         RefreshSessionCounters();
         StatusText = "全部会话已暂停";
         AppendLog("session", "全部会话已暂停。");
     }
 
+    /// <summary>
+    /// 卡片上的「启动 / 暂停 / 停止」。会话自己负责「启动中…」等即时状态；这里兜住异常
+    /// （AsyncRelayCommand 是 async void，异常不能漏出去），失败时提示并按会话的实际状态显示。
+    /// </summary>
     private async Task RunSessionCommandAsync(
         object? parameter,
         Func<SessionViewModel, Task> action,
@@ -1131,14 +1141,50 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         }
 
         SelectedSession = session;
-        await action(session);
+        try
+        {
+            await action(session);
+        }
+        catch (Exception exception)
+        {
+            RefreshSessionCounters();
+            session.UpdateMessage($"{actionLabel}失败：{exception.Message}");
+            StatusText = $"{session.SessionId} {actionLabel}失败：{exception.Message}";
+            AppendLog("session", $"{session.SessionId} {actionLabel}失败：{exception.GetType().Name}: {exception.Message}", "warning");
+            return;
+        }
+
         RefreshSessionCounters();
-        StatusText = $"{session.SessionId} {actionLabel}";
-        AppendLog("session", $"{session.SessionId} {actionLabel}。");
+        StatusText = $"{session.SessionId} {session.StatusLabel}";
+        AppendLog("session", $"{session.SessionId} {actionLabel}：{session.StatusLabel}。");
     }
 
-    private bool CanRunSessionCommand(object? parameter)
-        => parameter is SessionViewModel || SelectedSession is not null;
+    private bool CanRunSessionCommand(object? parameter, SessionCommandKind command)
+        => (parameter as SessionViewModel ?? SelectedSession)?.CanRun(command) == true;
+
+    /// <summary>会话状态变了：刷新三个按钮的可用状态和运行中计数。</summary>
+    private void OnSessionPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs eventArgs)
+    {
+        if (eventArgs.PropertyName != nameof(SessionViewModel.Status))
+        {
+            return;
+        }
+
+        if (!_dispatcher.CheckAccess())
+        {
+            if (!_dispatcher.HasShutdownStarted && !_dispatcher.HasShutdownFinished)
+            {
+                _dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => OnSessionPropertyChanged(sender, eventArgs)));
+            }
+
+            return;
+        }
+
+        StartSessionCommand.RaiseCanExecuteChanged();
+        PauseSessionCommand.RaiseCanExecuteChanged();
+        StopSessionCommand.RaiseCanExecuteChanged();
+        RefreshSessionCounters();
+    }
 
     public void UpdateDeveloperPointer(double surfaceX, double surfaceY, double surfaceWidth, double surfaceHeight)
     {
@@ -1522,6 +1568,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         if (IsCollectRecord(tag))
         {
             WriteCollectRecord(message);
+            return;
+        }
+
+        if (IsArchiveRecord(tag))
+        {
+            WriteArchiveRecord(message);
             return;
         }
 

@@ -32,16 +32,19 @@ public sealed record ChaosFlashRecord(
 }
 
 /// <summary>
-/// 判断存档去留用的单局记录：刷存档主战员三个装备位、本局每张卡最后一次闪光。
+/// 判断存档去留用的单局记录：刷存档主战员三个装备位、本局每张卡最后一次闪光、刷存档主战员的队伍位次。
 /// <see cref="ObservedFromStart"/> = 程序从这一局开头就在运行（之前见过一次单局重置），
 /// 否则装备和闪光记录可能不全，不能据此删存档。
+/// <see cref="TargetMemberPosition"/> = 队伍位次 0..2；没观测到或前后不一致（<see cref="TargetMemberPositionConflict"/>）时为 null。
 /// </summary>
 public sealed record ChaosArchiveEvidence(
     bool ObservedFromStart,
     IReadOnlyList<string> EquipmentNames,
     IReadOnlyList<string> EquipmentDescriptions,
     IReadOnlyList<string> EquipmentQualities,
-    IReadOnlyList<ChaosFlashRecord> Flashes);
+    IReadOnlyList<ChaosFlashRecord> Flashes,
+    int? TargetMemberPosition = null,
+    bool TargetMemberPositionConflict = false);
 
 public sealed record ChaosArchiveVerdict(bool Satisfied, string Summary, IReadOnlyList<string> Problems);
 

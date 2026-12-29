@@ -2206,7 +2206,8 @@ public sealed class ChaosNormalFlowTests
         var scroll = Assert.Single(input.Scrolls);
         Assert.InRange(scroll.Point.X, 0.250, 0.252);
         Assert.InRange(scroll.Point.Y, 0.734, 0.736);
-        Assert.Equal(-3, scroll.WheelNotches);
+        // 批次 W1：卡牌列表一次滚 9 格。
+        Assert.Equal(-9, scroll.WheelNotches);
         Assert.Equal(0, task.RunState.PendingRemovedCardCount);
 
         Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
@@ -3413,7 +3414,9 @@ public sealed class ChaosNormalFlowTests
 
         // One tap per page: a stale frame showing the same hint must not be clicked again.
         // The retry only happens after the page persists for the configured number of frames.
-        for (var frame = 0; frame < 2; frame++)
+        // 批次 W2：obtain-reward 的同页防重点窗口从 6 帧缩到 3 帧（与帧总线 2 帧 repair 对齐），
+        // 所以第 1、4、7 帧各点一次。
+        for (var frame = 0; frame < 3; frame++)
         {
             Assert.True(await task.RunOnceAsync(
                 CreateContext(
@@ -3427,7 +3430,7 @@ public sealed class ChaosNormalFlowTests
 
         Assert.Single(input.Clicks);
 
-        for (var frame = 0; frame < 6; frame++)
+        for (var frame = 0; frame < 5; frame++)
         {
             Assert.True(await task.RunOnceAsync(
                 CreateContext(
@@ -3439,7 +3442,7 @@ public sealed class ChaosNormalFlowTests
                 CancellationToken.None));
         }
 
-        Assert.Equal(2, input.Clicks.Count);
+        Assert.Equal(3, input.Clicks.Count);
         Assert.All(input.Clicks, click =>
         {
             Assert.InRange(click.X, 0.92, 0.93);

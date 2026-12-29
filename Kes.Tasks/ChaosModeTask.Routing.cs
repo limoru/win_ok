@@ -106,8 +106,12 @@ public sealed partial class ChaosModeTask
         Route("copy", 180,
             page => HasExactTextAtPoint(page, 0.945, 0.918, "复制"),
             HandleCopyAsync),
+        // 批次 W2（实机 2026-12-28 23:55、2026-12-29 00:12）：刚点了德朗商店入口、商店页还没出来时，
+        // 过渡帧上 rest 谓词不命中、右下角仍是「离开」，点下去正好落在商店页的「离开」上，入口被打掉，
+        // 之后白等 10 秒超时。和 skip 一样，商店入口过渡期间不认这个按钮。
         Route("leave", 190,
-            page => HasTextAtPoint(page, 0.945, 0.918, "离开"),
+            page => !IsShopEntryTransitionPending(page)
+                    && HasTextAtPoint(page, 0.945, 0.918, "离开"),
             HandleLeaveAsync),
         Route("mental-breakdown", 200,
             page => HasContainedTextAtPoint(page, 0.496, 0.186, "精神崩溃发生"),
@@ -357,6 +361,13 @@ public sealed partial class ChaosModeTask
 
     private static bool IsEquipmentPage(ChaosModePage page)
     {
+        // 批次 W1（实机 2026-12-28 23:35:39）：顶部有「请选择N张…卡牌」提示的是选卡页，卡牌类型文字
+        // （「强化」）会命中装备词典，装备路由不能认领。
+        if (IsCardSelectionPromptPage(page))
+        {
+            return false;
+        }
+
         // The title sits at y~0.155 in some layouts; a single-point check missed it and the
         // frame fell through to the generic 确认 route, which then refused to click a grey
         // button forever. Search the whole title band instead.
@@ -395,6 +406,13 @@ public sealed partial class ChaosModeTask
 
     private static bool IsEquipmentInstallPage(ChaosModePage page)
     {
+        // 批次 W1（实机 2026-12-28 23:35:39）：所有选卡页（「请选择N张…卡牌」）都不是安装装备界面，
+        // 不只是「重新闪光」页——「赋予闪光」页上卡牌类型「强化」命中了装备词典。
+        if (IsCardSelectionPromptPage(page))
+        {
+            return false;
+        }
+
         // The re-flash picker shows member columns and card names; one card name also exists in
         // the equipment catalog, so the "equipment name in this region" check below matched it
         // and the bot waited forever for install targets. Never treat that page as an install
@@ -461,6 +479,23 @@ public sealed partial class ChaosModeTask
     private static bool IsCopyCardChoicePage(ChaosModePage page)
         => FindTextAnywhere(page, GameText(page, "请选择要复制的卡牌")) is not null
            || FindFeatureOne(page, CopyCardBannerFeature, CopyCardBannerRegion, 0.85) is not null;
+
+    /// <summary>
+    /// 批次 W2（实机 2026-12-28 23:56:04→09）：「离开」的动作键按页面区分。商店页点了「离开」回到休息页后，
+    /// 休息页上已经没有可做的事（不能休息、不能冥想、商店已逛完，rest 处理器返回 false 交给 leave），
+    /// 但两页的「离开」原来共用动作键 leave：商店页那次点击的会话还在，休息页的「离开」被
+    /// 「当前页面动作已经发送，等待页面阶段变化；重试至少需要 5 帧」挡了 3 帧（约 2.5 秒）才点。
+    /// 休息页用自己的键 leave-rest，商店页和其他页面仍是 leave；同一页上点过之后照旧等页面变化。
+    /// </summary>
+    private static string ResolveLeaveActionKey(ChaosModePage page)
+        => IsRestOrMeditationPage(page) ? "leave-rest" : "leave";
+
+    /// <summary>
+    /// 已点德朗商店入口、商店页还没出现（最多 <see cref="ShopEntryTransitionTimeout"/>）。这段时间里
+    /// 会点「离开 / 关闭 / 跳过」的通用路由都不认页面，避免把刚点开的商店入口打掉。
+    /// </summary>
+    private static bool IsShopEntryTransitionPending(ChaosModePage page)
+        => page.State.IsShopEntryTransitionActive(ShopEntryTransitionTimeout);
 
     private static bool ShouldHandleGenericSkipPage(ChaosModePage page)
         => !page.State.IsShopEntryTransitionActive(ShopEntryTransitionTimeout)

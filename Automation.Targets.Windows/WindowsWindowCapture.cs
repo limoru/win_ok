@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace Automation.Targets.Windows;
@@ -28,6 +29,16 @@ public static class WindowsWindowCapture
     public static CapturedWindowFrame CaptureClient(
         nint windowHandle,
         WindowsCaptureBackend backend)
+        => CaptureClient(windowHandle, backend, null);
+
+    /// <summary>
+    /// 批次 W7：<paramref name="timer"/> 不为 null 时累加抓取（GDI 准备 + PrintWindow / BitBlt）和像素转换
+    /// （GetDIBits + 裁剪）的耗时；PrintWindow 失败或全黑、换 BitBlt 时把那次尝试记成 fallback。只计时。
+    /// </summary>
+    internal static CapturedWindowFrame CaptureClient(
+        nint windowHandle,
+        WindowsCaptureBackend backend,
+        CaptureTimer? timer)
     {
         if (windowHandle == 0)
         {
@@ -41,14 +52,15 @@ public static class WindowsWindowCapture
 
         if (backend == WindowsCaptureBackend.Compatibility)
         {
-            return CaptureWithBitBlt(windowHandle);
+            return CaptureWithBitBlt(windowHandle, timer);
         }
 
         if (backend == WindowsCaptureBackend.Auto)
         {
+            var attemptStarted = Stopwatch.GetTimestamp();
             try
             {
-                var frame = CaptureWithPrintWindow(windowHandle);
+                var frame = CaptureWithPrintWindow(windowHandle, timer);
                 if (!IsLikelyBlack(frame))
                 {
                     return frame;
@@ -58,7 +70,8 @@ public static class WindowsWindowCapture
             {
             }
 
-            return CaptureWithBitBlt(windowHandle);
+            timer?.Failed(attemptStarted);
+            return CaptureWithBitBlt(windowHandle, timer);
         }
 
         if (backend == WindowsCaptureBackend.WindowsGraphicsCapture)
@@ -97,8 +110,9 @@ public static class WindowsWindowCapture
         return sampled > 0 && nearBlack >= sampled * 0.995;
     }
 
-    private static CapturedWindowFrame CaptureWithPrintWindow(nint windowHandle)
+    private static CapturedWindowFrame CaptureWithPrintWindow(nint windowHandle, CaptureTimer? timer)
     {
+        var started = Stopwatch.GetTimestamp();
         if (!GetWindowRect(windowHandle, out var windowRect))
         {
             throw new InvalidOperationException("GetWindowRect failed.");
@@ -134,10 +148,13 @@ public static class WindowsWindowCapture
                 throw new InvalidOperationException("PrintWindow failed.");
             }
 
+            var grabbed = Stopwatch.GetTimestamp();
             var fullPixels = ReadPixels(memoryDc, bitmap, windowWidth, windowHeight);
             var offsetX = Math.Clamp(clientOrigin.X - windowRect.Left, 0, windowWidth - clientRect.Width);
             var offsetY = Math.Clamp(clientOrigin.Y - windowRect.Top, 0, windowHeight - clientRect.Height);
             var clientPixels = Crop(fullPixels, windowWidth, windowHeight, offsetX, offsetY, clientRect.Width, clientRect.Height);
+            timer?.AddGrab(grabbed - started);
+            timer?.AddConvert(Stopwatch.GetTimestamp() - grabbed);
             return new CapturedWindowFrame(clientRect.Width, clientRect.Height, clientPixels, WindowsCaptureMethod.PrintWindow);
         }
         finally
@@ -151,8 +168,9 @@ public static class WindowsWindowCapture
         }
     }
 
-    private static CapturedWindowFrame CaptureWithBitBlt(nint windowHandle)
+    private static CapturedWindowFrame CaptureWithBitBlt(nint windowHandle, CaptureTimer? timer)
     {
+        var started = Stopwatch.GetTimestamp();
         if (!GetClientRect(windowHandle, out var clientRect) || clientRect.Width <= 0 || clientRect.Height <= 0)
         {
             throw new InvalidOperationException("GetClientRect failed.");
@@ -175,7 +193,10 @@ public static class WindowsWindowCapture
                 throw new InvalidOperationException("BitBlt failed.");
             }
 
+            var grabbed = Stopwatch.GetTimestamp();
             var pixels = ReadPixels(memoryDc, bitmap, clientRect.Width, clientRect.Height);
+            timer?.AddGrab(grabbed - started);
+            timer?.AddConvert(Stopwatch.GetTimestamp() - grabbed);
             return new CapturedWindowFrame(clientRect.Width, clientRect.Height, pixels, WindowsCaptureMethod.BitBlt);
         }
         finally

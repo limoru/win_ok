@@ -106,6 +106,9 @@ public sealed partial class ChaosModeTask
             page.State.StorageDeleteClickedAt = null;
         }
 
+        // 存档记录：离开「存储数据收集完成」页面后写出（ChaosModeTask.ArchivePage.cs），只记录不动作。
+        FlushArchivePageRecordIfLeft(page);
+
         return false;
     }
 

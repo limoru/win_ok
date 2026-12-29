@@ -24,7 +24,10 @@ public sealed partial class ChaosModeTask
         new("决定", ["决定", "決定"]),
         new("采集行动", ["采集行动", "採集行動"]),
         new("选择保留材料", ["选择保留材料", "選擇保留材料"]),
-        new("派遣支援", ["派遣支援"])
+        new("派遣支援", ["派遣支援"]),
+        // 批次 W2：战斗结束后的战利品确认页（右下角按钮「保留材料」，左侧「战斗结束」）。
+        new("保留材料", ["保留材料"]),
+        new("战斗结束", ["战斗结束", "戰鬥結束"])
     ];
 
     /// <summary>
@@ -53,6 +56,9 @@ public sealed partial class ChaosModeTask
                 useActionBoundary: false),
         Route("keep-material-event", 17, IsKeepMaterialEventPage, HandleKeepMaterialEventAsync,
                 useActionBoundary: false),
+        // 批次 W2（实机 2026-12-28 23:38，Python 没有）：最终 Boss 战斗结束后的战利品确认页，
+        // 左侧「战斗结束」、右下角橙色「保留材料」。排在「获得奖励」(390) 之后；点完进入「选择保留材料」页（上一条路由）。
+        Route(BattleEndKeepMaterialRouteId, 391, IsBattleEndKeepMaterialPage, HandleBattleEndKeepMaterialAsync),
         Route("dispatch-support", 18, IsDispatchSupportPage, HandleDispatchSupportAsync,
                 useActionBoundary: false),
         Route("flash-again-confirm", 19, IsFlashAgainConfirmDialog, HandleFlashAgainConfirmAsync),
@@ -288,6 +294,58 @@ public sealed partial class ChaosModeTask
         }
 
         await ClickFeatureAsync(page, autoSelect, "选择保留材料：点击自动选择", cancellationToken)
+            .ConfigureAwait(false);
+        return true;
+    }
+
+    // ── 战斗结束 / 保留材料（批次 W2，Python 没有） ───────────────────────────
+
+    internal const string BattleEndKeepMaterialRouteId = "battle-end-keep-material";
+
+    /// <summary>右下角橙色按钮「保留材料」：实机 OCR 中心 (0.929, 0.916)。</summary>
+    private static readonly RelativeRegion BattleEndKeepMaterialButtonRegion = new(0.82, 0.86, 1.0, 0.98);
+
+    /// <summary>左侧竖排「战斗结束」：实机 OCR 拆成「战斗」(0.032, 0.454)、「结束」(0.031, 0.478) 两行。</summary>
+    private static readonly RelativeRegion BattleEndTitleRegion = new(0.0, 0.36, 0.10, 0.58);
+
+    private static OcrTextLine? FindBattleEndKeepMaterialButton(ChaosModePage page)
+        => FindOcrBoxes(page, BattleEndKeepMaterialButtonRegion)
+            .FirstOrDefault(line => ContainsAny(page, line, "保留材料"));
+
+    /// <summary>左侧标题区的文字按从上到下拼接（OCR 行的顺序不保证），去掉空白。</summary>
+    private static bool HasBattleEndTitle(ChaosModePage page)
+    {
+        var text = string.Concat(FindOcrBoxes(page, BattleEndTitleRegion)
+                .OrderBy(line => line.Region.Y)
+                .ThenBy(line => line.Region.X)
+                .Select(line => line.Text))
+            .Replace(" ", string.Empty, StringComparison.Ordinal);
+        return GameText(page, "战斗结束").Any(expected => text.Contains(expected, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// 实机 2026-12-28 23:38（截图 issues/capture-20261228-234109.png）：最终 Boss 战斗结束后的战利品确认页。
+    /// 左侧「战斗结束」，右侧战利品列表（卡牌复制 / 装备 / 生命之露，各带 ✓），右下角橙色按钮「保留材料」。
+    /// 「选择保留材料」路由要求标题「选择保留材料」，这一页没有标题，原来没有任何路由命中，空转 2 分半。
+    /// 两个条件都要满足（右下角「保留材料」+ 左侧「战斗结束」），避免误命中别的页面。
+    /// </summary>
+    private static bool IsBattleEndKeepMaterialPage(ChaosModePage page)
+        => FindBattleEndKeepMaterialButton(page) is not null
+           && HasBattleEndTitle(page)
+           && !IsKeepMaterialEventPage(page);
+
+    private static async ValueTask<bool> HandleBattleEndKeepMaterialAsync(
+        ChaosModePage page,
+        CancellationToken cancellationToken)
+    {
+        var button = FindBattleEndKeepMaterialButton(page);
+        if (button is null || !HasBattleEndTitle(page))
+        {
+            return false;
+        }
+
+        // 点 OCR 到的文字框中心；下一页是「选择保留材料」（keep-material-event：自动选择 → 决定）。
+        await ClickTextAsync(page, button, "检测到战斗结束的保留材料页面，点击「保留材料」", cancellationToken)
             .ConfigureAwait(false);
         return true;
     }
@@ -537,7 +595,8 @@ public sealed partial class ChaosModeTask
         if (free is not null)
         {
             page.State.FlashAgainClickedAt = ResolveOperationTimestamp(page);
-            await ClickFeatureAsync(page, free, "没有出现目标闪光，检测到免费再次闪光，点击「免费」", cancellationToken)
+            // 批次 W1：闪光效果页是动画页面，豁免画面变化校验（ClickPointAsync animatedPage）。
+            await ClickAnimatedFlashPageFeatureAsync(page, free, "没有出现目标闪光，检测到免费再次闪光，点击「免费」", cancellationToken)
                 .ConfigureAwait(false);
             return true;
         }
@@ -569,7 +628,7 @@ public sealed partial class ChaosModeTask
         }
 
         page.State.FlashAgainClickedAt = ResolveOperationTimestamp(page);
-        await ClickFeatureAsync(
+        await ClickAnimatedFlashPageFeatureAsync(
                 page,
                 paid,
                 $"没有出现目标闪光，点击「再次闪光」消耗信用点（当前{credit}，门槛{threshold}）",
@@ -577,6 +636,21 @@ public sealed partial class ChaosModeTask
             .ConfigureAwait(false);
         return true;
     }
+
+    /// <summary>闪光效果页上点一个特征按钮（「免费」/「再次闪光」）：动画页面，豁免画面变化校验。</summary>
+    private static ValueTask ClickAnimatedFlashPageFeatureAsync(
+        ChaosModePage page,
+        FeatureBox feature,
+        string message,
+        CancellationToken cancellationToken)
+        => ClickPointAsync(
+            page,
+            new RelativePoint(
+                feature.CenterX(page.Frame.Width),
+                feature.CenterY(page.Frame.Height)),
+            message,
+            cancellationToken,
+            animatedPage: true);
 
     // Python：第一个去空白后全是数字、中心 x ＞ 0.7 且 y ＞ 0.85 的文字。整帧读不到时裁剪放大再读一次。
     private static int? ReadFlashAgainCost(ChaosModePage page)

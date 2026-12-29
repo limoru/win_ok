@@ -75,7 +75,11 @@ public sealed partial class ChaosModeTask
             "route-selection",
             "obtain-reward",
             "settlement",
-            "battle-auto-check"
+            "battle-auto-check",
+            // 批次 W2（实机 2026-12-28 23:38）：最终 Boss 的战利品领取后会出现「战斗结束 / 保留材料」页，
+            // 接着是「选择保留材料」页；两页都不在下面按列表内容预测的路由里，不放行就会被挡掉。
+            BattleEndKeepMaterialRouteId,
+            "keep-material-event"
         };
         if (rows.Any(text => text.Contains("闪光", StringComparison.Ordinal)
                              || text.Contains("閃光", StringComparison.Ordinal)))

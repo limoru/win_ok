@@ -393,7 +393,8 @@ public sealed class ChaosCardFlowParityTests
         Assert.Empty(harness.Input.Clicks);
         var scroll = Assert.Single(harness.Input.Scrolls);
         AssertPoint(scroll.Point, 0.252, 0.179);
-        Assert.Equal(3, scroll.Notches);
+        // 批次 W1：向上回滚 +3 → +9。
+        Assert.Equal(9, scroll.Notches);
         Assert.Equal(CardSelectPhase.Up, harness.State.CardSelectPhase);
 
         Assert.True(await harness.RunAsync());
@@ -418,7 +419,8 @@ public sealed class ChaosCardFlowParityTests
         Assert.Empty(harness.Input.Clicks);
         var scroll = Assert.Single(harness.Input.Scrolls);
         AssertPoint(scroll.Point, 0.251, 0.735);
-        Assert.Equal(-3, scroll.Notches);
+        // 批次 W1：卡牌列表一次滚 9 格（原 Python 3 格）。
+        Assert.Equal(-9, scroll.Notches);
         Assert.Equal(1, harness.State.CardSelectDownScrolls);
     }
 
@@ -476,11 +478,13 @@ public sealed class ChaosCardFlowParityTests
 
         Assert.True(await harness.RunAsync());
 
-        // 已保存目标主战员头像但不在屏幕上：先在头像列中心向下翻，不选卡。
+        // 已保存目标主战员头像但不在屏幕上：先向下翻，不选卡。
+        // 批次 W1：改在卡牌列表已知有效的滚动点 (0.251, 0.735) 滚（原 Python 在头像列中心 (0.144, 0.384)）。
+        // 批次 W5（用户 2026-12-29）：步长 3 格 → 6 格。
         Assert.Empty(harness.Input.Clicks);
         var scroll = Assert.Single(harness.Input.Scrolls);
-        AssertPoint(scroll.Point, 0.144, 0.3835);
-        Assert.Equal(-3, scroll.Notches);
+        AssertPoint(scroll.Point, 0.251, 0.735);
+        Assert.Equal(-6, scroll.Notches);
         Assert.Equal(1, harness.State.CardSelectTargetScrolls);
     }
 
@@ -685,7 +689,8 @@ public sealed class ChaosCardFlowParityTests
         Assert.Empty(harness.Input.Scrolls);
         var swipe = Assert.Single(harness.Input.Swipes);
         AssertPoint(swipe.From, 0.251, 0.735);
-        AssertPoint(swipe.To, 0.251, 0.735 - 0.25);
+        // 批次 W1：安卓一次拖 0.5（原 Python 0.25）。
+        AssertPoint(swipe.To, 0.251, 0.735 - 0.5);
     }
 
     // ------------------------------------------------------------------ h.handle_view_original

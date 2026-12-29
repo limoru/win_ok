@@ -353,7 +353,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
 
 **现状**：拉黑过滤在 `Kes.Tasks/ChaosModeTask.Event.cs` 约 494~497 行（`拉黑任务关键词: …，过滤前X个，过滤后Y个` / `已拉黑: 描述: …`）处、装备/卡牌优先级判断之前执行。
 
-**待办**：在拉黑过滤处，对事件选项里「获得装备」「获得特殊卡牌」的描述做豁免（或把这些选项从拉黑候选集合里剔除后仍照常参与后面的优先级选择）。未实现。
+**待办**：在拉黑过滤处，对事件选项里「获得装备」「获得特殊卡牌」的描述做豁免（或把这些选项从拉黑候选集合里剔除后仍照常参与后面的优先级选择）。
+
+**原现状（批次 W2，2026-12-29，已被下面批次 W5 的更正取代）**：`FilterBlacklistedEventOptions`（`ChaosModeTask.Event.cs`）里命中拉黑词、但描述是「获得…装备」（获取装备）或「赋予…闪光」「获得…卡牌[卡名]」（获取特殊卡牌）的选项不过滤，照常进入装备/任务优先级；规则在 `Kes.Tasks/ChaosEventOptionRules.cs`（关键词须在同一分句，简繁都认，「获得咒术卡牌」这种没有卡名的不算），日志多一行「不拉黑（获取装备）: 描述: …」，配置「拉黑任务」的说明文字已写明例外。23:28 的例子现在选中「帶走球体获得装备[森林回声]…」。
+
+**用户更正（2026-12-29）**：「不是这个意思，而是，因为获得某种东西，而必须强制获得咒术卡牌的事件，如果这个东西是刷取需要的，那就无视拉黑属性获得，不然永远拿不到」。
+
+**现状：已修复（批次 W5，2026-12-29）**：被拉黑词命中的选项只有获得的东西是刷取需要的才不过滤（`ChaosEventOptionRules.FindFarmingNeed`）：装备名（方括号里的名字，没有方括号时按「获得」所在分句）命中生效的装备 1/2/3 号位优先级（与 `FindByPriority` 同样的子序列匹配），「随机获得稀有~传说装备」不算；「获得…卡牌[名称]」的卡名按奖励页的匹配方式命中「奖励页卡牌列表」，紧跟在「咒术卡牌」后面的名字是强制塞进来的咒术卡本身，不算；「赋予…闪光」只有选项文字命中「闪光优先级」才算。不需要的照常拉黑（默认「咒术卡牌」仍过滤「打碎球体…强制获得咒术卡牌[污染征兆]」）。被豁免的选项会被选上：`HandleEventTaskAsync` 把「装备优先级 + 任务优先级」拆成两步，中间插一步 `FindNeededExemptedEventOption`（按奖励页卡牌列表、再按闪光优先级的顺序选），装备类豁免选项由装备优先级那一步选上；拆开不改变其它情况的结果（有穷举测试）。日志：「无视拉黑（刷取需要：装备「森林回声」）: 描述: …」，没豁免照旧「已拉黑: 描述: …」。23:28 的例子：森林回声在 3 号位优先级时选它，不在任何优先级时被拉黑。
 
 ## 记录 · 2026-12-28 23:32 卡住：休息/冥想后的「赋予闪光」选牌页确认不了
 
@@ -392,7 +398,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
 **疑点/待查**：
 1. 卡牌选中后**确认按钮没被 OCR 认出来**（`未识别到确认按钮`），固定热点 (0.921,0.931) 点下去画面基本没变（mae 0.2）——可能按钮未激活（选中没生效）、位置不对、或该页需要另一套确认方式。
 2. `select-card` 在未命中时走了 **“移除卡牌目标主战员查找”的滚动分支**（滚轮 -3 在 (0.144,0.384)）——这个滚动逻辑看起来属于删卡/找主战员的流程被用在了「赋予闪光」页，滚了也没用。
-3. 状态：**未解决**，只记录。
+3. 现状：**已修复（批次 W1，2026-12-29）**：23:32:08 的“已选中、待确认”是 23:30:58 复制页（帧 #1247）留下的，23:31:01 的「复制」路由点了提交却没清这个状态，于是带进了 77 帧后的「赋予闪光」页（帧 #1324，本页一张卡都没点过）。现在待确认状态记下所属页面的提示原文和帧号，提示不同或隔 30 帧以上就清掉、按新页面选卡（`ChaosModeTask.CardSelectSession.cs` `DropPendingCardSelectionConfirmFromOtherPage`）；底部提交按钮按动作词找（「赋予闪光」「重新闪光」「闪光」「复制」「移除」，`FindSelectCardSubmitButton`），按钮灰时不点，连续 2 帧灰就回到选卡（`WaitOrReturnToSelectionOnGreySubmit`）；「移除卡牌目标主战员查找」滚动见下文 00:00 一节。
 
 **截图**：`issues/2026-12-28-flash-confirm/page.png`（当前画面：请选择1张要赋予闪光的卡牌；右下角还有「取消」「赋予闪光」按钮）；目录内 README.md 有说明。
 
@@ -443,7 +449,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
    - `ClickPointAsync` 里 `screenChange >= 20 || regionChange >= 15` → `stale` → `ConsecutiveStaleClickBlocks++`，`< 3` 就 **放弃本次点击**（:2583~2595）；到 3 次才“为避免停摆仍执行点击”（:2601）
    实机三次的整屏差异是 27.8 / 31.5 / 30.6 —— 都超过 20，落点差异 26.7 / 31.3 也超 15；这个页面有闪光特效/动画，画面自己在动 → 校验连拦 2 次，直到第 3 次（约 18 秒后）才确实点下去，页面才切到商店。
 3. **多路由误判同一页**：`检测到装备页面 / 安装装备界面 / 待选装备「强化」` —— 把卡牌上的 OCR 文本当成了装备名；`select_card-闪光 … 向下滚动，滚轮=-3` 滚动逻辑也在这一页乱滚。这是 208 秒卡住的另一部分原因。
-4. 状态：**未解决**，只记录。方向：闪光效果页属于动态画面，点击前的整屏/落点变化校验应豁免（或改用「落点文字仍等于目标文字」判断）；另需排除 equipment 路由对「赋予闪光」页的误命中。
+4. 现状：**已修复（批次 W1，2026-12-29）**：闪光效果页的「选择 target 卡牌」「选择闪光卡牌」「免费 / 再次闪光」点击传 `animatedPage: true`，`ClickPointAsync` 不再按整屏 / 落点差异拦截（其它保护保留，日志写「动画页面，跳过画面变化校验」）；`IsEquipmentPage` / `IsEquipmentInstallPage` 遇到顶部「请选择N张…卡牌」提示直接返回 false，不再把「强化」当装备；选卡页列表滚动见下文。原记录的方向：闪光效果页属于动态画面，点击前的整屏/落点变化校验应豁免（或改用「落点文字仍等于目标文字」判断）；另需排除 equipment 路由对「赋予闪光」页的误命中。
 
 ## 记录 · 2026-12-28 23:38 又一次卡住：战斗结束后的「保留材料」战利品页无消费者（NoConsumer）
 
@@ -486,7 +492,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
    下一步页面实际是「保留材料确认页」，不在这些允许的 consumer 里；并且 RouteGroup 的帧上限 `RouteGroupFrameLimit = 3` 之后自动失效，所以也不会再带来帮助。
 4. OCR 质量差是次因：只有 11 行，「装备」漏读、只读到「生命之」「保留材料」；页面顶部是战斗 HUD 文本（1740/2849、76、1073、0、0、0）干扰。
 
-**待办方向（未改代码）**：给「战斗结束 / 保留材料」这一页加一个 consumer（OCR 命中「保留材料」+「战斗结束」→ 点右下角橙色「保留材料」按钮）；或把「选择保留材料」路由的标题判定放宽到「保留材料」并补上点「保留材料」按钮的分支。
+**待办方向**：给「战斗结束 / 保留材料」这一页加一个 consumer（OCR 命中「保留材料」+「战斗结束」→ 点右下角橙色「保留材料」按钮）；或把「选择保留材料」路由的标题判定放宽到「保留材料」并补上点「保留材料」按钮的分支。
+
+**现状：已修复（批次 W2，2026-12-29）**：新路由 `battle-end-keep-material`（391，`ChaosModeTask.Immortal.cs` `IsBattleEndKeepMaterialPage` / `HandleBattleEndKeepMaterialAsync`）：右下角 (0.82–1.0, 0.86–0.98) OCR 有「保留材料」且左侧有「战斗结束」（两行按从上到下拼接）时点 OCR 文字框中心 (0.929, 0.916)；已加进 `ArmLootRouteGroup` 的允许列表。日志显示用户手动点「保留材料」后下一帧（#1927）就是「选择保留材料 (0/2)」页，原有 keep-material-event 已正常处理（自动选择 → 决定 → 离开），之后是剧情旁白和「存储数据收集完成」页。
 
 ## 需求 · 在「存储数据收集完成」页面保存主战员的存档数据信息（2026-12-28 23:42 用户截图）
 
@@ -514,7 +522,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
 
 用途：与「存档保留条件（存档价值 TB / 装备满足 / 卡牌满足）」的判定一起，记录这一局主战员存档的数据，之后可以核对保留/删除了哪些存档（目前 `ChaosModeTask.ArchiveRetention.cs` 只读取了存档价值 TB 与主战员头像/名字判定，**没有把这些信息落盘保存**）。
 
-**现状**：未实现（只写需求）。
+**现状**：已实现（批次 W3，2026-12-29）：
+- **认列改用队伍位次**：安装装备页 / 卡牌分配页头像匹配成功且认出 3 个主战员标签时，记下刷存档主战员的队伍位次（`ChaosRunState.ObserveTargetMemberPosition`，跨层保留、新一局清空、进 `ChaosArchiveEvidence`；前后不一致按未知处理并 warning）。存档页三个存档都在、价值都读到时保留第 位次+1 列并记下它的 TB，之后每帧按 TB 认这一列（删除后其余存档左移）；TB 重复或找不到就停止删除（warning）；名字/头像明确指向另一列时全部保留；位次未知才用名字/头像（`ChaosModeTask.ArchiveRetention.cs` `ResolveArchiveKeepColumn`，`ChaosArchiveRetentionLogic.EstablishKeepByPosition` / `FindKeepByValue`）。
+- **用户（2026-12-29）**：「删除存档后其余存档可能左移，这个不可能，不用考虑」。
+- **现状：已修改（批次 W5，2026-12-29）**：上一条里「之后每帧按 TB 认这一列（删除后其余存档左移）；TB 重复或找不到就停止删除」和「三个存档都在才开始」已删除，改成按固定列号：每个垃圾桶属于哪一列由它命中的特征决定（`deletecards` = 第 1 列、`deletecards2` = 第 2 列、`deletecards3` = 第 3 列，每个特征只在自己那一列的模板位置附近找），刷存档主战员的存档 = 第 位次+1 列，删除时跳过这一列、其余列读得到价值的逐个删；这一列某一帧没认出垃圾桶不影响删除其他列，记录 `problems` 里写明。位次未知时用名字/头像、名字/头像明确指向另一列时全部保留（`deleteStopped`=true）、读不到价值的列不删，这些不变；本页定下保留列后不再重新认列。记录里 `columns[].column` 是固定列号，`target.column` = 位次+1（三种保留条件都填），`keepTb` = 达标时按刷存档主战员保留的那一列读到的 TB（没按刷存档主战员保留时为 null）。代码：`ChaosModeTask.ArchiveRetention.cs` `FindArchiveSlots` / `ResolveArchiveKeepColumn`、`ChaosArchivePageVisit`（`KeepColumn`、`KeepTarget`、`NoteKeepColumnMissing`）；`ChaosArchiveRetentionLogic.EstablishKeepByPosition` / `FindKeepByValue` 已删除。
+- **存档记录**：每次进入页面一条（删除后的页面变化不另记，只补上每列去留），离开页面（连续 2 帧不在页面上）时写出：tag `archive-record` → `logs\archives\archives-yyyyMMdd.jsonl`，不进 technical.log / runtime.log / 界面日志列表；字段有时间、SessionId、RunId、保留条件、判定结果与原因、刷存档主战员名字 / 位次 / 列号，每列 pt、TB、「最佳」、星标/锁图标的亮度·饱和度均值（点亮状态的数值待实机样本确认）、最终处理。每次进入存一张页面 PNG 到 `diagnostics\archives\`（30 天后自动删）。「导出采集数据」zip 带 `logs/archives/`。代码：`Kes.Tasks/ChaosModeTask.ArchivePage.cs`、`ChaosArchivePageRecord.cs`、`Automation.Core/Diagnostics/ArchiveRecordFiles.cs`。三种保留条件都记。
 
 ## 需求 · 任务操作要有状态反馈（启动 / 暂停 / 停止），单窗口卡片加底色（2026-12-28 用户提出）
 
@@ -526,7 +538,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
 
 （用户原话：「将 win01 单个窗口做一个底色，提示一下当前的状态」）
 
-**现状**：未实现（只写需求）。
+**现状**：已实现（批次 W3，2026-12-29）：任务页会话卡片和捕获页「当前活动」状态条按状态加浅色底：运行中绿、已暂停橙、未启动/已停止灰、故障/需处理/任务报告错误红（会话里没有可靠的「卡住」信号，红色只表示异常）。点「启动 / 暂停 / 停止」后立刻显示「启动中… / 暂停中… / 停止中…」（蓝底）、三个按钮都禁用，完成后变成最终状态；失败时按实际状态显示并在状态栏和日志提示。暂停在当前这一帧做完后才显示「已暂停」。映射在 `Automation.Core/Sessions/SessionStatusPresentation.cs`（有测试），界面接线在 `Kes.Gui/ViewModels/SessionViewModel.Status.cs`、`MainWindow.xaml`；不改任务运行逻辑。
 
 ## 分析 · 为什么每次「闪光」都要卡很久（2026-12-28 23:48 的日志）
 
@@ -560,6 +572,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
 > 结构性问题：闪光页是**动画页面**，任何基于“和决策帧比像素差”的校验（20）都会被动画持续触发。
 > 方向（未改）：闪光/闪光效果页面豁免整屏差异校验，或改为「落点 OCR 文字仍等于目标文字」来确认可点。
 
+**现状**：已修复（批次 W1，2026-12-29）：闪光效果页三处点击（target 卡、选中的闪光卡、免费 / 信用点再次闪光）豁免整屏 / 落点差异校验（`ChaosModeTask.cs` `ClickPointAsync(animatedPage: true)`、`ChaosModeTask.Immortal.cs` `ClickAnimatedFlashPageFeatureAsync`），第一次判定就点，不再等第 3 次“为避免停摆”；帧龄上限等其它保护不变。第 3、4 条（文字未稳定的等待、候选里没有目标版本）没改。
+
+**现状（补充）**：已修复（批次 W6，2026-12-29）：W1 只豁免了第二道检查；帧龄超过 500 ms 时的重新截图核对（`EnsureClickScreenStillCurrentAsync`，整屏差异 > 35 就放弃、没有连续放行的兜底）仍会拦——12-28 23:48:02 / 09 / 12 三次「选择 target 卡牌」整屏差异 39.2 / 35.9 / 35.7。现在 `animatedPage` 的点击在这一道里不看整屏差异，改比决策帧 OCR 里固定界面文字（「查看原件」「查看之前的闪光」「请决定闪光效果」「长按卡牌以查看信息」「闪光：<名字>」；休息页是右下角「派遣支援 / 离开 / 跳过」）的笔画像素，平均差异 > 40 才算换页；没有可用锚点时按整屏差异 50；都保留「连续 3 次判定换页仍点击」。日志 `[click] verify-anchor-ok / -changed / -force`、`verify-animated-*` 写明用了哪种判断和各锚点的差异。真实截图实测：同一页（另一张同布局闪光页、锚点外整体变亮 45、休息页场景右移 10 px）锚点差异 0.0–0.6；换到「点击屏幕可关闭」/ 战斗结束 / 移除卡牌页 60.6–214.5（这几对的整屏差异只有 32.8–63.8，原来的 35 有两对拦不住）。代码：`Kes.Tasks/ChaosModeTask.AnimatedClick.cs`、`Automation.Core/Diagnostics/FrameAnchorDifference.cs`。
+
 ## 需求 · 列表滚动（"下拉菜单"）一次滚得太少 → 操作很慢，应加大滚动/拖动距离（2026-12-28 用户提出）
 
 **现象**：需要滚动卡牌列表（「移除」「赋予闪光」的选卡页）时，屏幕一次只动一点点，要滚很多次，很慢。
@@ -592,7 +608,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
 - 预计：找到一张目标卡从 6 次滚动（≈15.7s）降到 **2~3 次（≈5~7s）**
 - 安全性：每帧都重新识别候选，命中目标就停；滚过头可向上滚（已有 `+3` 的回滚分支）；`MaxCardSelectScrolls = 20` 上限保持即可
 
-**现状**：未实现（只写需求）。
+**现状**：已修复（批次 W1，2026-12-29）：卡牌列表 Windows 滚轮 `-3 → -9`、回滚 `+3 → +9`（`CardScrollWheelNotches = 9`），安卓 `CardScrollSwipeDistance 0.25 → 0.5`，`MaxCardSelectScrolls = 20` 不变（`Kes.Tasks/ChaosModeTask.CardFlow.cs`）。另外 Windows 后台滚轮先发一次 `WM_MOUSEMOVE` 到滚动点再发 `WM_MOUSEWHEEL`（同 Python 先 move 再 scroll，`WindowsInputDispatcher`）。
 
 ## 记录 · 2026-12-28 23:54 战斗结束「获得奖励」页为什么耗时（领取后等满 4 帧才 repair）
 
@@ -626,7 +642,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
 
 **结论**：不是点击前校验（那次没有 block），是「获得奖励」页领取后的**慢速过渡画面**（mae 缓慢降到 ~9、文字不变）＋ **4 帧的 repair 等待 & 每帧 ~1.2s**。要提速可把 `obtain-reward` 的 repair 等待调短（如 1~2 帧），或识别到「领取后画面正在渐变（mae 在下降）」就直接再点 / 等它完成，而不是白等 4 帧。
 
-**现状**：未改代码（只记录分析）。
+**现状：已修复（批次 W2，2026-12-29）**：`ChaosModeTask.FrameBus.cs` 的 `GetRepairAfterSuppressedFrames` 只对 `obtain-reward` 返回 2（其它路由仍是 4 帧），`HandleObtainRewardAsync` 的同页防重点窗口跟着从 6 帧缩到 3 帧，repair 那一帧不会被挡；一次「领取」少等约 2 帧（约 2.4 秒）。
 
 ## 分析 · 2026-12-28 23:55 德朗商店判断为什么耗时（不是判断逻辑慢）
 
@@ -667,6 +683,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
 4. 付费刷新门槛（999）> 当前信用点 142，所以「免费刷新用完 → 不付费 → 结束」，这一步是对的，没毛病，只是前面两次确认太慢。
 
 **方向（未改代码）**：确认弹窗/回商店这段能不能减少一轮识别（如点击免费后直接把确认弹窗的确认也算作同一个 action 的后续），以及休息页 latch 状态下别等「5 帧」直接点离开。判断逻辑本身不用动。
+
+**现状（批次 W2，2026-12-29）**：
+- 休息页多等 5 帧：**已修复**。原因是商店页和休息页的「离开」共用动作键 `leave`，商店页那次点击的会话还在，休息页的「离开」被「重试至少需要 5 帧」挡住。现在休息页的「离开」用自己的键 `leave-rest`（`ChaosModeTask.Routing.cs` `ResolveLeaveActionKey`），回到休息页那一帧就点。
+- 免费刷新 → 确认弹窗少一轮识别：**未改**。弹窗那一帧是确认点击的唯一证据；跳过它就要盲点 (0.666, 0.631)，弹窗没出来时这个点落在商店第 4 个商品上（会打开商品）。耗时主要是两次输入各 ~0.8 秒、稳定模式等待 0.65~1.04 秒和点击前核对，详见 `reports/W2.md`。
 
 ## 分析 · 2026-12-28 23:55 进入休息区时的卡顿：点了「进入商店」后被「离开」路由打掉，白等 10 秒超时
 
@@ -710,6 +730,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
 
 **方向（未改代码）**：给 `leave` 路由（以及其它点击离开/跳过的路由）加上 `!page.State.IsShopEntryTransitionActive(ShopEntryTransitionTimeout)` 守卫，与 `ShouldHandleGenericSkipPage` 一致；或 `BeginShopEntryTransition` 期间直接屏蔽 `leave`/`关闭` 类路由。
 
+**现状：已修复（批次 W2，2026-12-29）**：`leave`（`ChaosModeTask.Routing.cs`）和 `close-button`（`ChaosModeTask.GenericRoutes.cs`）的谓词加了 `!IsShopEntryTransitionPending(page)`（即 `IsShopEntryTransitionActive(ShopEntryTransitionTimeout)`），与 skip 一致；23:55:42 那种过渡帧不再点「离开」。
+
 ## 需求 · 不需要的装备 → 默认分配给别的队员；不需要的刻印 → **分解**（2026-12-29 用户提出，当日更正）
 
 - **装备**：当一件装备不是「刷存档主战员」需要的（比如 1 号位品质不高于当前、未命中装备优先级），
@@ -719,7 +741,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
 （现行为：23:38:17 的日志 `1号位无需替换当前装备「湖中倒映之剑」…刷存档主战员不需要的装备直接点击「提炼」` →
 点了「提炼」换成信用点。需求是改成：不需要的装备 → 默认分配给别的队员；不需要的刻印 → 分解。）
 
-**现状**：未实现（只写需求）。
+**现状**：装备部分已修复（批次 W4，2026-12-29）：获得装备页面上刷存档主战员不需要的装备默认分给其他主战员（该装备位为空的优先，都不空选队伍顺序第一位），
+认不出其他主战员那一行、或他们都接收不了（独特装备限制、选中后连续 2 帧确认按钮仍为灰色）时才点「提炼」；新开关 ⚙「不需要的装备分给队友」（装备分组，默认开，关闭即恢复提炼）。
+`ChaosModeTask.HandleEquipmentInstallAsync` 原「提炼」分支 → `TryGiveUnneededEquipmentToTeammateAsync`（`ChaosModeTask.Equipment.cs`），选人规则 `ChaosEquipmentLogic.ChooseTeammate`。
+刷装备刻印 / 刻印专业模式、商店购买页、混沌装备不符重开的规则不变。
+刻印「分解」部分未实现：这一晚赛季是「不朽的假说」，日志里没有任何带「分解」的页面，代码里也没有「分解」（Python 注释里「提炼（分解）」指的就是装备「提炼」）；需要用户提供刻印分解页面截图后再做（见 `reports\W4.md`）。
+
+**相关修复 · 点刷存档主战员后第一帧画面滞后 → 需要的装备被提炼（W4 报告 1.1 节末，实机 2026-12-29 00:11:20–24）**：
+00:11:20.749 帧 #33 决定把「厄律西克同的破灭」(史诗) 装给第 3 号（1 号位实时取色「普通」）并点那一行 → 00:11:23.354 帧 #36 画面和点击前一样，确认按钮判灰（0.9887）→「回到选人重新选择」并回退装备记录 → 00:11:24.646 帧 #37 第 3 行已选中，1 号位品质检测 RGB=(66, 52, 63) 识别成「传说」→「品质史诗不高于传说」→ 00:11:24.801 点「提炼」。
+**现状：已修复（批次 W5，2026-12-29）**：① 刷存档主战员这一支也像队友分支一样，点人后第一帧灰色先再等一帧，连续 2 帧灰色才判定没选中（`ChaosModeTask.Equipment.cs` `ShouldWaitForTargetMemberConfirm`）；② 点了人之后记下点击前的决定（`RememberTargetInstallDecision` → `ChaosRunState.TargetInstallDecision`），确认没成功回到选人时，同一件装备、同一行就沿用这个决定（`TryReuseTargetInstallDecision`），不再按选中高亮改变后的取色刷新装备位、重新判定品质；同一件装备最多再点 2 次，之后按当前画面重新判定；装上了、离开安装页、换了一件装备、新一局时清空。测试 `ChaosTargetMemberInstallLagTests` 按 #33 → #36 → #37 的顺序复现。
 
 ## 记录 · 2026-12-29 00:00-00:01 又卡住：这次是「重新闪光」选卡页，目标主战员查找滚了 16 次 × ~4.4s = 71 秒
 
@@ -791,6 +821,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
   需要先确认「重新闪光」页主战员列到底能不能滚（要拖？换点？），或者目标主战员头像本来就在屏幕上、
   只是匹配阈值 0.5 太严导致反复判为未找到。确定之后再谈步长。
 
+**现状**：已修复（批次 W1，2026-12-29）：`ScrollToTargetMemberAsync`（`ChaosModeTask.CardFlow.cs`）改在卡牌列表已知有效的滚动点 (0.251, 0.735) 滚（安卓拖动起点同理），步长仍是 3 格；每次滚动前记下整屏签名，下一帧和它比，画面差异 < 2.0 记一次无效，连续 2 次无效就结束 TargetScroll、按当前画面继续选卡（日志「连续 2 次滚动后画面基本没变…滚动无效，按当前画面继续选卡」）。「待冥想卡」的 12 帧窗口在闪光 / 灵光选卡页上不计时（`KeepMeditationTargetWindowOnCardSelectPage`），并且冥想后按选卡流程翻页找这张卡，不再落到「闪光卡牌列表」。Windows 后台滚轮先发 `WM_MOUSEMOVE` 再发 `WM_MOUSEWHEEL`（`WindowsInputDispatcher`）。
+
+**用户（2026-12-29）**：「那就先滚动6格，3格的实机演示，太低了」。
+
+**现状：已修改（批次 W5，2026-12-29）**：TargetScroll（找目标主战员）每次滚轮 3 格 → 6 格（`ChaosModeTask.CardFlow.cs` `TargetMemberScrollWheelNotches`）；安卓拖动距离按比例从成员列高度的 1/4（0.14575）放大到 1/2（`TargetMemberScrollSwipeDistance` = 0.2915，从 y 0.735 拖到 0.4435）。卡牌列表翻页仍是 9 格 / 拖 0.5。
+
 ## 记录 · 2026-12-29 00:05 又一次同样的「重新闪光」卡住（已确认，通知用户手动跳过）
 
 - 00:05:14.871  检测到卡牌闪光选择，需选择1张 / 右下角选牌操作提示:「重新闪光」
@@ -802,6 +838,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
 于是每帧（~2.2~2.9s）重复一次无效滚动，空转卡住。
 
 **已通知用户手动跳过**：右下角「跳过」按钮（上次 00:01:16 点过的坐标 ≈ (0.768, 0.928)）；或手动选一张卡再确认。
+
+**现状**：已修复（批次 W1，2026-12-29）：同 00:00 一节，TargetScroll 改在 (0.251, 0.735) 滚，连续 2 次滚动画面没变就停止 TargetScroll、按当前画面选卡，不再每帧空转。批次 W5：TargetScroll 步长 3 格 → 6 格（安卓拖动 0.2915），见 00:00 一节末。
 ## 记录 · 2026-12-29 00:07 又卡住（不是重新闪光）：事件选项「询问情况」点了 2 次后回到同一页 → 不再重复点击
 
 **与上两次不同**：这次是 `event-task` 事件选项页。
@@ -835,6 +873,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
 
 **方向（未改代码）**：返回同一选项页时重置事件选项尝试计数（或对「询问/确认信息」类选项不占 2 次上限）；中间那个未识别页（NoConsumer）需要处理（比如点确认/继续）；另外随机选到了询问而不是装备选项 —— 与之前「事件获取装备候选」那个需求相关。
 
+**现状：已修复（批次 W2，2026-12-29）**：见下一节。中间两帧 NoConsumer 已查 collect 记录：#1218 是「询问情况」的对话旁白（「众人问森林代行者，为什么不肯让开。」+ 气泡「但要告诉我承担方法的 / 代行者…现在不在了。」），#1219 是选项从底部滑回来（选项文字在 y≈0.92–0.96，比平时低，图标还没到位）；两帧都是游戏自己过渡，不需要点击，所以没有加路由。另外「捞起枷锁赋予…闪光，己方压力增加5」「劝…随机获得稀有~传说装备」现在不受拉黑过滤，都会参与选择。（批次 W5 更正：拉黑例外改成只对刷取需要的东西，「捞起枷锁赋予…闪光，己方压力增加5」的闪光不命中闪光优先级时照常被「压力」拉黑；「劝…随机获得稀有~传说装备」不含拉黑词，本来就不受影响。）
+
 ## 需求 · 事件选项点击后文字没变 → 换另一个选项，不要陷入循环（2026-12-29 用户提出）
 
 针对 00:07 那次「询问情况」类事件选项死锁（点了 2 次选中+确认 → 出现中间页 → 回到同一选项页 → 不再重复点击）：
@@ -848,7 +888,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
 - `ChaosRunState.PendingEventOptionKey / PendingEventOptionAttempts`（`ChaosRunState.cs:41`），`EventOptionConfirmAttempts = 2`（`Event.cs:793`）。
 - 实现思路（待做）：该分支里，若同一选项页的选项文字没变，就清 `PendingEventOption*` 并改点另一个未尝试过的选项（可用 `TriedEventOptionKeys` 记录避免来回换）；或对「询问/确认信息」类选项不设 2 次上限。
 
-**现状**：仅记录需求，未改代码。
+**现状：已修复（批次 W2，2026-12-29）**：采用方案 2。点选（选中+确认）后记下整页选项文字签名；之后只要出现过一帧路由里没有 event-task（`ObserveEventOptionPageLifecycle`，帧总线和逐帧两条路径都调用），再回到签名相同的选项页，就把这个选项记进 `ChaosRunState.TriedEventOptionKeys`（只在同一选项页会话内有效：选项文字变了、到路线选择页、清空事件选项状态或重置层/单局时清空），在没试过的选项里按原优先级规则重选；这一帧用新的动作键 `event-task-option-altN`，不再被「本页已决策」压 4 帧。全部试过仍回到同一页时记 warning，按原逻辑等待。没离开过（页面还没切走）时照旧不点第三次。代码：`ChaosModeTask.Event.cs` `TrySwitchFromReturnedEventOption` / `ExcludeTriedEventOptions` / `ResolveEventOptionActionKey`。
 
 ## 记录 · 2026-12-29 00:10:46 本轮日志中断的说明（原因：误改代码后回退重建重启 GUI）
 
@@ -875,10 +915,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\frame-bus-stats\captur
    - 接着 5 帧 `已发送休息操作，等待确认弹窗或页面切换。`（虽然点击被放弃，`AwaitingRestConfirmation` 已置 true）→ 00:12:18.524 `休息确认后页面仍未变化，恢复休息判断并允许重新点击` → 00:12:18.846 再点一次 **整屏差异=16.9 / 落点差异=40.8** 又被拦 → 又等 5 帧 → 00:12:24.155 才恢复 → 00:12:24.376 点击成功
    - 00:12:26.751 休息/冥想确认按钮已出现 → 00:12:27.565 中心确认弹窗点击 → 00:12:30.956 休息已完成
    - 与之前记录的「动态画面被点击前校验拦下」同类（这里落点区域差异 42.5 > 15 触发）。
+   - **现状**：已修复（批次 W1，2026-12-29）：「检测到休息界面，点击休息」传 `animatedPage: true`（`ChaosModeTask.ShopRest.cs` `HandleRestAsync`），不再按整屏 / 落点差异拦截，日志写「动画页面，跳过画面变化校验」。第 2 条（leave 路由打断商店入口）不在批次 W1 范围。
 2. **点完「德朗商店入口」后「离开」路由又点了离开**（与 23:55 记录的 `leave` 路由没有 `IsShopEntryTransitionActive` 守卫相同）：
    - 00:12:31.165 点德朗商店入口 → 00:12:33.562 `检测到离开按钮，点击 (0.948, 0.933)` → analysis `#117 route=leave`
    - 00:12:35.437 仍短暂出现 `route=shop`（`德朗商店: 移除卡牌需160信用点…点击移除` → verify-changed mae=46.9 放弃）→ 00:12:36.563 回 rest（latch=True）→ 00:12:37.593 再点离开 → 00:12:40.600 路线选择页面。
    - 本次**没有**再出现 23:55 那样的 `已点击德朗商店入口，等待商店页面出现` 连续空等（该文案最后出现仍是 23:55），也没有 `画面卡住` 警告。
+   - **现状：已修复（批次 W2，2026-12-29）**：与 23:55 同一处，`leave` / `close-button` 在商店入口过渡期间不再命中。
 
 **结论**：是已记录的既有问题（点击前校验拦休息点击 + leave 路由打断商店入口），**没有新问题**；00:12:40 后流程自行恢复：路线选择 → boss → 战斗 → 00:13:21 战利品页点领取。不需要新增考虑。
 
@@ -916,6 +958,8 @@ private static bool IsCopyCardFrameFresh(ChaosModePage page)
 
 **方向（未改代码）**：`CopyCardMaxFrameAge = 500ms` 比稳定模式的一帧（~780ms）还短，应放宽（如 1.5~2s）或改成用「距本帧被截取的时长/帧序号」判断；至少不该在稳定模式下永远为 false。
 
+**现状**：已修复（批次 W1，2026-12-29）：`IsCopyCardFrameFresh`（`ChaosModeTask.ShopRest.cs`）稳定模式下不判断帧龄；快速模式 `CopyCardMaxFrameAge` 500ms → 2 秒。
+
 ## 记录 · 2026-12-29 00:15 为什么没有删除存档（不是 bug：保留条件是「装备满足」+ 不是从本局开头在跑 → 三个都保留）
 
 **日志**：
@@ -935,3 +979,5 @@ private static bool IsCopyCardFrameFresh(ChaosModePage page)
 
 **相关**：00:10:46 的那次重启来自「误改代码 → 回退 → 重建重启」（见前一条日志中断说明）；若本局是从头开始跑的，「装备满足」才会按判定只保留刷存档主战员的存档、删另外两个。
 （另：该屏上显示的存档信息（pt、TB、最佳等）还没做落盘保存——见「存储数据收集完成」那条需求。）
+
+**现状**：已实现（批次 W3，2026-12-29）：「程序不是从这一局开头运行 → 三个都保留」的规则不变；这种情况现在会写一条存档记录（`verdict`=「证据不全」，每列 `action`=「保留」，原因写明），可以事后核对。认刷存档主战员的存档改成按队伍位次（实机这页名字/头像认不出，见「存储数据收集完成」一节），从头运行的一局「装备满足」达标时能删掉另外两个。

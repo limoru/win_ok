@@ -30,15 +30,38 @@ internal static class WindowsTargetDiscovery
         "TextInputHost"
     };
 
+    private const int MaxCachedProcessPaths = 256;
+
+    /// <summary>进程 id → 第一次读到的（进程名, 进程路径）。见 TryCreateCandidate。</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<uint, (string Name, string Path)> ProcessPaths = new();
+
     internal static bool TryResolveWindowHandle(TargetBinding binding, out nint windowHandle)
+        => TryResolveWindowHandle(binding, out windowHandle, null);
+
+    /// <summary>
+    /// 批次 W7：<paramref name="trace"/> 不为 null 时记下枚举了几个窗口、进程名 / 进程路径查询的次数和耗时、
+    /// 命中的那个窗口花了多久。只多读 Stopwatch，查找顺序和结果不变。
+    /// </summary>
+    internal static bool TryResolveWindowHandle(TargetBinding binding, out nint windowHandle, WindowResolveTrace? trace)
     {
         nint resolved = 0;
         NativeMethods.EnumWindows((candidateHandle, _) =>
         {
-            var candidate = TryCreateCandidate(candidateHandle);
+            var started = trace is null ? 0 : Stopwatch.GetTimestamp();
+            if (trace is not null)
+            {
+                trace.Windows++;
+            }
+
+            var candidate = TryCreateCandidate(candidateHandle, trace);
             if (candidate?.Binding.ProviderInstanceId != binding.ProviderInstanceId)
             {
                 return true;
+            }
+
+            if (trace is not null)
+            {
+                trace.MatchTicks = Stopwatch.GetTimestamp() - started;
             }
 
             resolved = candidateHandle;
@@ -56,7 +79,7 @@ internal static class WindowsTargetDiscovery
 
         NativeMethods.EnumWindows((windowHandle, _) =>
         {
-            var candidate = TryCreateCandidate(windowHandle);
+            var candidate = TryCreateCandidate(windowHandle, null);
             if (candidate is not null && seen.Add(candidate.Binding.ProviderInstanceId))
             {
                 candidates.Add(candidate);
@@ -71,7 +94,7 @@ internal static class WindowsTargetDiscovery
             .ToArray();
     }
 
-    private static TargetCandidate? TryCreateCandidate(nint windowHandle)
+    private static TargetCandidate? TryCreateCandidate(nint windowHandle, WindowResolveTrace? trace)
     {
         if (!NativeMethods.IsWindowVisible(windowHandle))
         {
@@ -114,13 +137,48 @@ internal static class WindowsTargetDiscovery
             return null;
         }
 
-        if (!TryReadProcessName(processId, out var processName)
+        var nameStarted = trace is null ? 0 : Stopwatch.GetTimestamp();
+        var hasProcessName = TryReadProcessName(processId, out var processName);
+        if (trace is not null)
+        {
+            trace.ProcessQueries++;
+            trace.ProcessNameTicks += Stopwatch.GetTimestamp() - nameStarted;
+        }
+
+        if (!hasProcessName
             || !TryClassifyProcess(processName, out var targetKind))
         {
             return null;
         }
 
-        var processPath = ReadProcessPath(processId, processName);
+        // 批次 W7：实机 2026-12-28 每次点击 / 抓帧固定多出约 800 ms，怀疑在这里：受保护的游戏进程不让读模块列表时，
+        // .NET 的 Process.MainModule 会重试 EnumProcessModulesEx 51 次、每次 Thread.Sleep(1)（系统计时器 15.6 ms → 约 800 ms）。
+        // 这里只计时（pq / path），不改行为。
+        // 进程活着期间路径不会变：同一个进程 id、同一个进程名时复用第一次读到的路径（值与原来完全相同，
+        // 绑定 id 不变），只有新进程才真的去读（实机每次约 800 ms）。
+        string processPath;
+        if (ProcessPaths.TryGetValue(processId, out var known)
+            && string.Equals(known.Name, processName, StringComparison.Ordinal))
+        {
+            processPath = known.Path;
+        }
+        else
+        {
+            var pathStarted = trace is null ? 0 : Stopwatch.GetTimestamp();
+            processPath = ReadProcessPath(processId, processName);
+            if (trace is not null)
+            {
+                trace.PathQueries++;
+                trace.ProcessPathTicks += Stopwatch.GetTimestamp() - pathStarted;
+            }
+
+            if (ProcessPaths.Count >= MaxCachedProcessPaths)
+            {
+                ProcessPaths.Clear();
+            }
+
+            ProcessPaths[processId] = (processName, processPath);
+        }
         // Window title and client size are mutable. Keep the binding identity stable
         // while the process lives so moving or resizing the target does not detach it.
         var signature = $"{processPath}|{className}|{processId}";

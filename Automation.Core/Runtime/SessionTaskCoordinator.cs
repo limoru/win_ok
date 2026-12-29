@@ -133,6 +133,29 @@ public sealed class SessionTaskCoordinator : IDisposable, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// 等正在处理的那一帧（<see cref="RunOnceAsync"/>）结束；没有在处理时立即返回 true，超时返回 false。
+    /// 界面点「暂停」后用它确认暂停已生效（之后不会再发出输入），只读状态，不改变调度。
+    /// </summary>
+    public async Task<bool> WaitForIdleAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            if (!await _runGate.WaitAsync(timeout, cancellationToken).ConfigureAwait(false))
+            {
+                return false;
+            }
+
+            _runGate.Release();
+            return true;
+        }
+        catch (ObjectDisposedException)
+        {
+            // 会话已停止：不会再有帧在处理。
+            return true;
+        }
+    }
+
     public void Resume()
     {
         TaskCompletionSource<bool>? resumeCompletion;

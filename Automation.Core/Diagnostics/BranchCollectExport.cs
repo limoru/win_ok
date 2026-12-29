@@ -15,9 +15,9 @@ public sealed record BranchCollectExportResult(
 
 /// <summary>
 /// 「导出采集数据」：把采集文件和相关日志打成一个 zip，供离线分析（tools\collect-report\report.py）。
-/// zip 内路径：<c>logs/collect/*</c>、<c>logs/branch-prediction.jsonl</c>、<c>logs/route-samples.jsonl</c>、
-/// <c>logs/frame-waste.jsonl</c>、<c>logs/performance.log</c>、<c>logs/analysis.log</c>、<c>frame-samples/**</c>，
-/// 只放存在的文件。正在写的日志用共享读打开。
+/// zip 内路径：<c>logs/collect/*</c>、<c>logs/archives/*.jsonl</c>（存档记录）、<c>logs/branch-prediction.jsonl</c>、<c>logs/route-samples.jsonl</c>、
+/// <c>logs/frame-waste.jsonl</c>、<c>logs/performance.log</c>、<c>logs/analysis.log</c>、<c>frame-samples/**</c>、
+/// <c>diagnostics/collect-frames/**</c>（等待过程截图），只放存在的文件。正在写的日志用共享读打开。
 /// </summary>
 public static class BranchCollectExport
 {
@@ -36,10 +36,17 @@ public static class BranchCollectExport
     public static string GetExportFileName(DateTime localNow)
         => ExportFilePrefix + localNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".zip";
 
-    /// <summary>选出要导出的文件，按 zip 内路径排序。</summary>
+    /// <summary>zip 达到这个大小时，状态文字额外提示大小和怎么减小。</summary>
+    public const long LargeZipBytes = 100L * 1024 * 1024;
+
+    /// <summary>
+    /// 选出要导出的文件，按 zip 内路径排序。<paramref name="collectFramesDirectory"/> 是等待过程截图目录
+    /// （<c>diagnostics\collect-frames</c>），放到 zip 的 <c>diagnostics/collect-frames/</c> 下（不含正在写的 .tmp）。
+    /// </summary>
     public static IReadOnlyList<BranchCollectExportEntry> PlanEntries(
         string logsDirectory,
-        string? frameSamplesDirectory)
+        string? frameSamplesDirectory,
+        string? collectFramesDirectory = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(logsDirectory);
         var entries = new List<BranchCollectExportEntry>();
@@ -59,6 +66,16 @@ public static class BranchCollectExport
             }
         }
 
+        // 存档记录（「存储数据收集完成」页面每次一条）：logs/archives/*.jsonl。
+        var archivesDirectory = Path.Combine(logsDirectory, ArchiveRecordFiles.DirectoryName);
+        if (Directory.Exists(archivesDirectory))
+        {
+            foreach (var path in Directory.GetFiles(archivesDirectory, ArchiveRecordFiles.FilePrefix + "*" + ArchiveRecordFiles.Extension))
+            {
+                entries.Add(new BranchCollectExportEntry(path, $"logs/{ArchiveRecordFiles.DirectoryName}/{Path.GetFileName(path)}"));
+            }
+        }
+
         foreach (var name in RelatedLogFileNames)
         {
             var path = Path.Combine(logsDirectory, name);
@@ -75,6 +92,21 @@ public static class BranchCollectExport
             {
                 var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
                 entries.Add(new BranchCollectExportEntry(path, $"frame-samples/{relative}"));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(collectFramesDirectory) && Directory.Exists(collectFramesDirectory))
+        {
+            var root = Path.GetFullPath(collectFramesDirectory);
+            foreach (var path in Directory.GetFiles(root, "*", SearchOption.AllDirectories))
+            {
+                if (path.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
+                entries.Add(new BranchCollectExportEntry(path, $"diagnostics/{BranchCollectFrameStore.DirectoryName}/{relative}"));
             }
         }
 
@@ -159,14 +191,45 @@ public static class BranchCollectExport
         return new BranchCollectExportResult(fullPath, new FileInfo(fullPath).Length, written, skipped);
     }
 
-    /// <summary>导出完成后的状态文字：zip 路径、大小、文件数。</summary>
+    /// <summary>要打包的文件总字节数（读不到大小的不计）。</summary>
+    public static long TotalBytes(IReadOnlyList<BranchCollectExportEntry> entries)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        long bytes = 0;
+        foreach (var entry in entries)
+        {
+            try
+            {
+                bytes += new FileInfo(entry.SourcePath).Length;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // 打包时会再试一次，读不到就记进 Skipped。
+            }
+        }
+
+        return bytes;
+    }
+
+    /// <summary>打包期间的状态文字（先报总量，数据多时用户知道要等一会）。</summary>
+    public static string FormatPacking(long bytes, int files)
+        => $"正在打包采集数据（{files} 个文件，约 {BranchCollectFiles.FormatMegabytes(bytes)}），数据多时需要几十秒…";
+
+    /// <summary>导出完成后的状态文字：zip 路径、大小、文件数；zip 很大时提示大小和怎么减小。</summary>
     public static string FormatResult(BranchCollectExportResult result)
     {
         ArgumentNullException.ThrowIfNull(result);
         var skipped = result.Skipped.Count > 0
             ? $"，{result.Skipped.Count} 个文件读取失败已跳过"
             : string.Empty;
-        return $"已导出：{result.ZipPath}（{BranchCollectFiles.FormatMegabytes(result.Bytes)}，{result.Entries} 个文件{skipped}）。把这个 zip 发回来即可。";
+        var text = $"已导出：{result.ZipPath}（{BranchCollectFiles.FormatMegabytes(result.Bytes)}，{result.Entries} 个文件{skipped}）。把这个 zip 发回来即可。";
+        if (result.Bytes >= LargeZipBytes)
+        {
+            text += $"zip 较大（{BranchCollectFiles.FormatMegabytes(result.Bytes)}），发送前确认传输工具的大小上限；"
+                    + "只需要文字数据时，可以从 zip 里删掉 diagnostics/collect-frames/（等待过程截图）和 frame-samples/。";
+        }
+
+        return text;
     }
 
     private static CompressionLevel ChooseCompression(string entryName)

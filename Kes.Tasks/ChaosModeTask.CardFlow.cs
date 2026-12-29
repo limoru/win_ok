@@ -1,4 +1,5 @@
 using Automation.Core.Configuration;
+using Automation.Core.Diagnostics;
 using Automation.Core.Frames;
 using Automation.Core.Targeting;
 using Automation.Core.Vision;
@@ -44,8 +45,40 @@ public sealed partial class ChaosModeTask
     private static readonly RelativeRegion CardAssignWhiteSkipRegion = new(0.64, 0.91, 0.76, 0.95);
     private static readonly RelativePoint CardAssignWhiteSkipPoint = new(0.703, 0.931);
 
-    /// <summary>Python 默认滑动距离（_scroll_card_page distance=0.25）。</summary>
-    private const double CardScrollSwipeDistance = 0.25;
+    /// <summary>
+    /// 卡牌列表一次滑动的距离。有意差异（批次 W1，用户需求 2026-12-28）：Python 默认 0.25（_scroll_card_page
+    /// distance=0.25）一次只推进一两张卡，改成 0.5（从 y 0.735 拖到 0.235）。
+    /// </summary>
+    private const double CardScrollSwipeDistance = 0.5;
+
+    /// <summary>
+    /// 卡牌列表一次滚动的滚轮格数（向下为负、向上为正）。有意差异（批次 W1，用户实测 2026-12-28）：Python 是 3 格，
+    /// 一次只推进约 1.5 张卡，一屏约 5~6 张；9 格约推进 4~5 张，不会跳过卡。最多滚动次数仍是 <see cref="MaxCardSelectScrolls"/>。
+    /// </summary>
+    private const int CardScrollWheelNotches = 9;
+
+    /// <summary>
+    /// TargetScroll（找目标主战员）一次滚动的滚轮格数。有意差异（批次 W5，用户 2026-12-29「先滚动6格，3格的实机演示，
+    /// 太低了」）：Python 是 3 格，改成 6 格。没有跟卡牌列表一起用 9 格：头像模板只在成员列 (0.092–0.675) 里找，
+    /// 9 格约推进一屏，头像可能一步跳过这个范围。
+    /// </summary>
+    private const int TargetMemberScrollWheelNotches = 6;
+
+    /// <summary>
+    /// TargetScroll 的安卓拖动距离，随滚轮格数按比例放大：原来 3 格对应成员列高度的 1/4
+    /// （(0.675 − 0.092) / 4 = 0.14575），6 格对应 1/2 = 0.2915（从 y 0.735 拖到 0.4435）。
+    /// </summary>
+    private static readonly double TargetMemberScrollSwipeDistance =
+        (SelectCardMemberColumnRegion.Bottom - SelectCardMemberColumnRegion.Top) / 4 * (TargetMemberScrollWheelNotches / 3.0);
+
+    /// <summary>
+    /// 滚动后画面基本没变的判定（整屏 64×36 灰度签名的平均差）。实机 2026-12-28/29：无效滚动 0.0–0.8，
+    /// 有效滚动 25–55，取 2.0。
+    /// </summary>
+    private const double CardScrollNoEffectMaeThreshold = 2.0;
+
+    /// <summary>TargetScroll 连续几次滚动都没生效就停止，按当前画面继续选卡。</summary>
+    private const int CardScrollNoEffectLimit = 2;
 
     /// <summary>
     /// Python find_target_card (utils.py:474)：在 (0.090, 0.179)-(0.927, 0.342) 找「target」，
@@ -392,7 +425,7 @@ public sealed partial class ChaosModeTask
             if (!reachedEnd)
             {
                 state.CardSelectDownScrolls++;
-                await ScrollCardPageAsync(page, SelectCardDownScrollPoint, -3, CardScrollSwipeDistance, label, cancellationToken)
+                await ScrollCardPageAsync(page, SelectCardDownScrollPoint, -CardScrollWheelNotches, CardScrollSwipeDistance, label, cancellationToken)
                     .ConfigureAwait(false);
                 return new CardSelectOutcome(true, clickedCount, false);
             }
@@ -479,7 +512,7 @@ public sealed partial class ChaosModeTask
         if (!reachedTop)
         {
             state.CardSelectUpScrolls++;
-            await ScrollCardPageAsync(page, SelectCardUpScrollPoint, 3, CardScrollSwipeDistance, label, cancellationToken)
+            await ScrollCardPageAsync(page, SelectCardUpScrollPoint, CardScrollWheelNotches, CardScrollSwipeDistance, label, cancellationToken)
                 .ConfigureAwait(false);
             return new CardSelectOutcome(true, clickedCount, false);
         }
@@ -527,6 +560,8 @@ public sealed partial class ChaosModeTask
             }
             else if (action is "灵光" or "闪光")
             {
+                // 批次 W1：冥想后的选卡页翻到底也没有待冥想卡，这次冥想结束，别让下一个选卡页继续认它。
+                state.SnowMeditationTargetCard = string.Empty;
                 foreach (var configuredName in state.MeditationCards.Keys.ToArray())
                 {
                     if (state.MeditationCards[configuredName])
@@ -651,15 +686,41 @@ public sealed partial class ChaosModeTask
             return false;
         }
 
+        // 批次 W1（实机 2026-12-29 00:00 / 00:05）：滚了画面却没动（mae≈0），连续两次就停，不再空转。
+        var signature = FrameSignature.Compute(page.Frame);
+        if (state.CardSelectTargetScrollSignature is { } beforeScroll)
+        {
+            var change = signature.MeanAbsoluteDifference(beforeScroll);
+            if (!double.IsNaN(change) && change < CardScrollNoEffectMaeThreshold)
+            {
+                state.CardSelectTargetIneffectiveScrolls++;
+                page.Context.LogDebug(
+                    $"{label}: 上一次滚动后画面差异={change:0.0}（< {CardScrollNoEffectMaeThreshold:0.0}），"
+                    + $"连续 {state.CardSelectTargetIneffectiveScrolls} 次滚动无效。");
+                if (state.CardSelectTargetIneffectiveScrolls >= CardScrollNoEffectLimit)
+                {
+                    page.Context.LogInfo(
+                        $"{label}: 连续 {state.CardSelectTargetIneffectiveScrolls} 次滚动后画面基本没变（画面差异={change:0.0}），"
+                        + "滚动无效，按当前画面继续选卡。",
+                        "warning");
+                    return false;
+                }
+            }
+            else
+            {
+                state.CardSelectTargetIneffectiveScrolls = 0;
+            }
+        }
+
         state.CardSelectTargetScrolls++;
-        var point = new RelativePoint(
-            (SelectCardMemberColumnRegion.Left + SelectCardMemberColumnRegion.Right) / 2,
-            (SelectCardMemberColumnRegion.Top + SelectCardMemberColumnRegion.Bottom) / 2);
+        state.CardSelectTargetScrollSignature = signature;
+        // 有意差异（批次 W1，实机 2026-12-29）：Python 在成员列中心 (0.144, 0.384) 滚；改用卡牌列表已知有效的
+        // 滚动点（安卓拖动起点同理），成员列和卡牌在同一个滚动列表里，滚哪里都会带着头像一起动。
         await ScrollCardPageAsync(
                 page,
-                point,
-                -3,
-                (SelectCardMemberColumnRegion.Bottom - SelectCardMemberColumnRegion.Top) / 4,
+                SelectCardDownScrollPoint,
+                -TargetMemberScrollWheelNotches,
+                TargetMemberScrollSwipeDistance,
                 label,
                 cancellationToken)
             .ConfigureAwait(false);

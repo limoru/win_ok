@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using Automation.Core.Configuration;
 using Automation.Core.DeveloperTools;
+using Automation.Core.Diagnostics;
 using Automation.Core.Frames;
 using Automation.Core.Targeting;
 using Automation.Core.Vision;
@@ -15,6 +17,8 @@ public sealed class TaskContext
     private readonly Queue<string> _recentLogs = new();
     private const int MaxRecentLogs = 100;
     private DateTimeOffset _minimumNextFrameCapturedAt = DateTimeOffset.MinValue;
+    private InputTiming? _lastInput;
+    private long _inputCount;
 
     public TaskContext(
         string sessionId,
@@ -33,7 +37,9 @@ public sealed class TaskContext
         ITaskStopRequestSink? stopRequestSink = null,
         ITaskPauseRequestSink? pauseRequestSink = null,
         IFrameSampleArchiveSink? frameSamples = null,
-        string? runId = null)
+        string? runId = null,
+        IArchiveScreenshotSink? archiveScreenshots = null,
+        IBranchCollectFrameSink? collectFrames = null)
     {
         if (string.IsNullOrWhiteSpace(sessionId))
         {
@@ -57,6 +63,8 @@ public sealed class TaskContext
         PauseRequestSink = pauseRequestSink;
         FrameSamples = frameSamples;
         RunId = string.IsNullOrWhiteSpace(runId) ? sessionId : runId;
+        ArchiveScreenshots = archiveScreenshots;
+        CollectFrames = collectFrames;
     }
 
     public string SessionId { get; }
@@ -82,6 +90,12 @@ public sealed class TaskContext
     public ITaskPauseRequestSink? PauseRequestSink { get; }
     public IFrameSampleArchiveSink? FrameSamples { get; }
     public string RunId { get; }
+
+    /// <summary>「存储数据收集完成」页面截图（每次进入一张）；测试和没有界面时为 null。</summary>
+    public IArchiveScreenshotSink? ArchiveScreenshots { get; }
+
+    /// <summary>分支预测采集的等待过程截图（diagnostics\collect-frames）；测试和没有界面时为 null。</summary>
+    public IBranchCollectFrameSink? CollectFrames { get; }
 
     public T GetTaskConfig<T>(string key, T fallback)
         => Config.Get(key, fallback);
@@ -181,12 +195,17 @@ public sealed class TaskContext
         }
     }
 
+    // 批次 W7：每次输入只多读几次 Stopwatch（不改变输入的顺序和时机），结果放在 LastInput。
     public async ValueTask ClickRelativeAsync(
         RelativePoint point,
         CancellationToken cancellationToken = default)
     {
+        var started = Stopwatch.GetTimestamp();
+        var sinkBefore = LastSinkSequence();
         await Input.ClickAsync(point.Clamp(), cancellationToken).ConfigureAwait(false);
+        var sent = Stopwatch.GetTimestamp();
         MarkInputCompleted();
+        RecordInput(InputCallKinds.Click, started, sent, sinkBefore);
     }
 
     public async ValueTask SwipeRelativeAsync(
@@ -195,10 +214,14 @@ public sealed class TaskContext
         TimeSpan duration,
         CancellationToken cancellationToken = default)
     {
+        var started = Stopwatch.GetTimestamp();
+        var sinkBefore = LastSinkSequence();
         await Input
             .SwipeAsync(from.Clamp(), to.Clamp(), duration, cancellationToken)
             .ConfigureAwait(false);
+        var sent = Stopwatch.GetTimestamp();
         MarkInputCompleted();
+        RecordInput(InputCallKinds.Swipe, started, sent, sinkBefore);
     }
 
     public async ValueTask ScrollRelativeAsync(
@@ -206,20 +229,47 @@ public sealed class TaskContext
         int wheelNotches,
         CancellationToken cancellationToken = default)
     {
+        var started = Stopwatch.GetTimestamp();
+        var sinkBefore = LastSinkSequence();
         await Input.ScrollAsync(point.Clamp(), wheelNotches, cancellationToken).ConfigureAwait(false);
+        var sent = Stopwatch.GetTimestamp();
         MarkInputCompleted();
+        RecordInput(InputCallKinds.Scroll, started, sent, sinkBefore);
     }
 
     public async ValueTask KeyAsync(InputKey key, CancellationToken cancellationToken = default)
     {
+        var started = Stopwatch.GetTimestamp();
+        var sinkBefore = LastSinkSequence();
         await Input.KeyAsync(key, cancellationToken).ConfigureAwait(false);
+        var sent = Stopwatch.GetTimestamp();
         MarkInputCompleted();
+        RecordInput(InputCallKinds.Key, started, sent, sinkBefore);
     }
 
     public async ValueTask TextAsync(string text, CancellationToken cancellationToken = default)
     {
+        var started = Stopwatch.GetTimestamp();
+        var sinkBefore = LastSinkSequence();
         await Input.TextAsync(text, cancellationToken).ConfigureAwait(false);
+        var sent = Stopwatch.GetTimestamp();
         MarkInputCompleted();
+        RecordInput(InputCallKinds.Text, started, sent, sinkBefore);
+    }
+
+    /// <summary>
+    /// 最近一次成功发出的输入的耗时（批次 W7）；还没有输入时为 null。输入通道实现了
+    /// <see cref="IInputDiagnosticsProvider"/> 时带上通道自己的细分。
+    /// </summary>
+    public InputTiming? LastInput
+    {
+        get
+        {
+            lock (_frameGate)
+            {
+                return _lastInput;
+            }
+        }
     }
 
     public Task SleepAsync(TimeSpan delay, CancellationToken cancellationToken = default)
@@ -275,6 +325,32 @@ public sealed class TaskContext
         lock (_frameGate)
         {
             _minimumNextFrameCapturedAt = DateTimeOffset.Now;
+        }
+    }
+
+    private long LastSinkSequence()
+        => (Input as IInputDiagnosticsProvider)?.LastCall?.Sequence ?? 0;
+
+    /// <summary>
+    /// 记下这次输入的耗时。通道的 LastCall 序号没有前进（通道不提供细分，或别的调用方插了进来）时不带通道细分。
+    /// </summary>
+    private void RecordInput(string kind, long started, long sent, long sinkSequenceBefore)
+    {
+        var marked = Stopwatch.GetTimestamp();
+        var sink = (Input as IInputDiagnosticsProvider)?.LastCall;
+        if (sink is not null && sink.Sequence <= sinkSequenceBefore)
+        {
+            sink = null;
+        }
+
+        lock (_frameGate)
+        {
+            _lastInput = new InputTiming(
+                ++_inputCount,
+                kind,
+                Stopwatch.GetElapsedTime(started, sent).TotalMilliseconds,
+                Stopwatch.GetElapsedTime(sent, marked).TotalMilliseconds,
+                sink);
         }
     }
 }

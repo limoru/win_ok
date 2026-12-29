@@ -6,7 +6,7 @@ namespace Automation.Targets.Windows;
 internal sealed class WindowsFrameSource : IFrameSource, IFrameSourceSnapshot, IAsyncDisposable, IFrameSourceCaptureNow, IFrameSourceFreshFrame
 {
     private readonly object _gate = new();
-    private readonly Func<nint> _resolveWindowHandle;
+    private readonly WindowHandleResolver _resolveWindowHandle;
     private readonly WindowsAutomationOptions _options;
     private readonly WindowsGraphicsCaptureSource _wgc;
     private readonly CancellationTokenSource _cancellation = new();
@@ -23,7 +23,7 @@ internal sealed class WindowsFrameSource : IFrameSource, IFrameSourceSnapshot, I
     private bool _wgcAutoUnavailable;
 
     public WindowsFrameSource(
-        Func<nint> resolveWindowHandle,
+        WindowHandleResolver resolveWindowHandle,
         WindowsAutomationOptions options)
     {
         _resolveWindowHandle = resolveWindowHandle;
@@ -260,26 +260,34 @@ internal sealed class WindowsFrameSource : IFrameSource, IFrameSourceSnapshot, I
 
     private async Task CaptureLoopAsync()
     {
+        // 批次 W7：每帧记一份抓帧耗时细分（找窗口、抓取、像素转换、抓之前空等了多久和怎么醒的），跟着帧走
+        // （BgraFrameLease.CaptureStats）。只多读 Stopwatch，抓帧的顺序和间隔不变。
+        var wake = FrameCaptureWakes.First;
+        var waitMs = 0d;
+        var waitPlanMs = 0;
         while (!_cancellationToken.IsCancellationRequested)
         {
             var iterationStarted = Stopwatch.GetTimestamp();
             try
             {
-                var windowHandle = _resolveWindowHandle();
+                var timer = new CaptureTimer(iterationStarted);
+                var windowHandle = _resolveWindowHandle(timer.Resolve);
+                timer.Resolved();
                 if (windowHandle == 0)
                 {
                     throw new InvalidOperationException("The target window is no longer available.");
                 }
 
                 var capturedAt = DateTimeOffset.Now;
-                var captured = CaptureFrame(windowHandle);
+                var captured = CaptureFrame(windowHandle, timer);
                 _cancellationToken.ThrowIfCancellationRequested();
                 var frame = new BgraFrame(captured.Width, captured.Height, captured.BgraPixels);
                 var lease = new BgraFrameLease(
                     Interlocked.Increment(ref _sequence),
                     capturedAt,
                     frame,
-                    captured.Method);
+                    captured.Method,
+                    timer.TryBuild(captured.Method, wake, waitMs, waitPlanMs));
 
                 lock (_gate)
                 {
@@ -310,8 +318,15 @@ internal sealed class WindowsFrameSource : IFrameSource, IFrameSourceSnapshot, I
                 // interval; otherwise we idle, and a peek requests an immediate capture.
                 // Unconditional 100 ms captures allocated 5.76 MB ten times a second, which
                 // showed up as a working set that only ever grew.
-                var interval = HasWaiters() ? _options.CaptureInterval : _options.IdleCaptureInterval;
-                await _captureNow.WaitAsync(interval, _cancellationToken).ConfigureAwait(false);
+                var hasWaiters = HasWaiters();
+                var interval = hasWaiters ? _options.CaptureInterval : _options.IdleCaptureInterval;
+                var waitStarted = Stopwatch.GetTimestamp();
+                var signalled = await _captureNow.WaitAsync(interval, _cancellationToken).ConfigureAwait(false);
+                waitMs = Stopwatch.GetElapsedTime(waitStarted).TotalMilliseconds;
+                waitPlanMs = (int)Math.Round(interval.TotalMilliseconds);
+                wake = signalled
+                    ? FrameCaptureWakes.Now
+                    : hasWaiters ? FrameCaptureWakes.Interval : FrameCaptureWakes.Idle;
             }
             catch (OperationCanceledException) when (_cancellationToken.IsCancellationRequested)
             {
@@ -320,25 +335,27 @@ internal sealed class WindowsFrameSource : IFrameSource, IFrameSourceSnapshot, I
         }
     }
 
-    private CapturedWindowFrame CaptureFrame(nint windowHandle)
+    private CapturedWindowFrame CaptureFrame(nint windowHandle, CaptureTimer timer)
     {
         if (_options.CaptureBackend == WindowsCaptureBackend.Compatibility)
         {
             return WindowsWindowCapture.CaptureClient(
                 windowHandle,
-                WindowsCaptureBackend.Compatibility);
+                WindowsCaptureBackend.Compatibility,
+                timer);
         }
 
         if (_options.CaptureBackend == WindowsCaptureBackend.WindowsGraphicsCapture)
         {
-            return _wgc.Capture(windowHandle, _cancellationToken);
+            return _wgc.Capture(windowHandle, _cancellationToken, timer);
         }
 
         if (!_wgcAutoUnavailable)
         {
+            var attemptStarted = Stopwatch.GetTimestamp();
             try
             {
-                var frame = _wgc.Capture(windowHandle, _cancellationToken);
+                var frame = _wgc.Capture(windowHandle, _cancellationToken, timer);
                 if (!WindowsWindowCapture.IsLikelyBlack(frame))
                 {
                     return frame;
@@ -354,11 +371,13 @@ internal sealed class WindowsFrameSource : IFrameSource, IFrameSourceSnapshot, I
 
             _wgcAutoUnavailable = true;
             _wgc.Dispose();
+            timer.Failed(attemptStarted);
         }
 
         return WindowsWindowCapture.CaptureClient(
             windowHandle,
-            WindowsCaptureBackend.Auto);
+            WindowsCaptureBackend.Auto,
+            timer);
     }
 
     private string CreateTimeoutMessage(long afterSequence)
@@ -375,7 +394,7 @@ internal sealed class WindowsFrameSource : IFrameSource, IFrameSourceSnapshot, I
     }
 
     private static BgraFrameLease CreateLease(BgraFrameLease source)
-        => new(source.Sequence, source.CapturedAt, source.Frame, source.CaptureMethod);
+        => new(source.Sequence, source.CapturedAt, source.Frame, source.CaptureMethod, source.CaptureStats);
 
     public async ValueTask DisposeAsync()
     {

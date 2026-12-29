@@ -377,13 +377,19 @@ public sealed partial class ChaosModeTask
         var retainThreshold = page.Context.GetTaskConfig(RetainArchiveConfigKey, 62000);
         if (retentionMode == ChaosArchiveRetentionMode.ArchiveValue && retainThreshold <= 0)
         {
+            if (!HasDeleteConfirmText(page))
+            {
+                // 存档记录（ChaosModeTask.ArchivePage.cs）：只记录，不改变「全部保留」。
+                var keepAll = ObserveArchiveValueModePage(page, FindArchiveSlots(page), retainThreshold);
+                keepAll.MarkUndecided(ChaosArchiveColumnAction.Keep, "保留大于多少TB的存档设置为0，保留全部存档");
+            }
+
             LogPerScreen(page, "data-collected", "保留大于多少TB的存档设置为0，保留全部存档");
             return false;
         }
 
         // 二次确认弹窗已经出现：交给通用确认按钮。
-        if (page.Recognized.Lines.Any(line =>
-                DeleteConfirmWords.Any(word => line.Text.Contains(word, StringComparison.Ordinal))))
+        if (HasDeleteConfirmText(page))
         {
             return false;
         }
@@ -402,8 +408,13 @@ public sealed partial class ChaosModeTask
                 .ConfigureAwait(false);
         }
 
-        foreach (var (featureName, region) in DeleteArchiveFeatures)
+        // 存档记录（ChaosModeTask.ArchivePage.cs）只记录每一列和去留，下面的删除判断与原来相同。
+        var slots = FindArchiveSlots(page);
+        var visit = ObserveArchiveValueModePage(page, slots, retainThreshold);
+        // 存档记录按固定列号记：第 column 个特征（deletecards / deletecards2 / deletecards3）就是第 column+1 列。
+        for (var column = 0; column < DeleteArchiveFeatures.Length; column++)
         {
+            var (featureName, region) = DeleteArchiveFeatures[column];
             foreach (var feature in FindFeatures(page, featureName, region))
             {
                 var centerX = feature.CenterX(page.Frame.Width);
@@ -411,12 +422,14 @@ public sealed partial class ChaosModeTask
                 var archiveValue = ReadArchiveValue(page, centerX, centerY);
                 if (archiveValue is null)
                 {
+                    visit.NoteUndecided(column, "读不到存档价值，跳过删除以避免误删");
                     page.Context.LogInfo($"{featureName}未识别到存档价值，跳过删除以避免误删", "activity");
                     continue;
                 }
 
                 if (archiveValue.Value > retainThreshold)
                 {
+                    visit.MarkKeep(column, $"存档价值高于保留阈值{retainThreshold}TB");
                     page.Context.LogInfo(
                         $"{featureName}对应存档价值{archiveValue.Value}TB高于保留阈值{retainThreshold}TB，跳过删除",
                         "activity");
@@ -435,6 +448,7 @@ public sealed partial class ChaosModeTask
                 if (!page.State.LastClickBlocked)
                 {
                     page.State.StorageDeleteClickedAt = now;
+                    visit.MarkDelete(column, $"存档价值不高于保留阈值{retainThreshold}TB");
                 }
 
                 return true;

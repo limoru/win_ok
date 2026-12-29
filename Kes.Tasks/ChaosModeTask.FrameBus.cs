@@ -203,6 +203,42 @@ public sealed partial class ChaosModeTask
         TaskContext context,
         CancellationToken cancellationToken)
     {
+        // 分支预测数据采集（W6）：一次输入之后的等待记一条 settle 记录（轮询时间线、结果），
+        // 按名额留下轮询帧给后台存图。只记录，不改变等待；trace 为 null 时和原来完全一样。
+        var lastInput = context.LastInputCompletedAt;
+        var settle = GetStableSettleDelay(context);
+        var trace = _collect.BeginSettle(
+            context,
+            lastInput,
+            settle,
+            IsAdaptiveSettleEnabled(context),
+            lastInput == DateTimeOffset.MinValue ? DateTimeOffset.MinValue : lastInput + settle,
+            _lastDecisionSignature);
+        if (trace is null)
+        {
+            return await AcquireStableFrameCoreAsync(context, null, cancellationToken).ConfigureAwait(false);
+        }
+
+        FrameLease frame;
+        try
+        {
+            frame = await AcquireStableFrameCoreAsync(context, trace, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            _collect.FinishSettle(context, trace, null);
+            throw;
+        }
+
+        _collect.FinishSettle(context, trace, frame);
+        return frame;
+    }
+
+    private async ValueTask<FrameLease> AcquireStableFrameCoreAsync(
+        TaskContext context,
+        SettleTrace? trace,
+        CancellationToken cancellationToken)
+    {
         _lastStableFrameWasEarly = false;
         var lastInput = context.LastInputCompletedAt;
         var settle = GetStableSettleDelay(context);
@@ -216,11 +252,17 @@ public sealed partial class ChaosModeTask
                     lastInput,
                     settle,
                     notBefore,
+                    trace,
                     cancellationToken)
                 .ConfigureAwait(false);
             if (early is not null)
             {
                 _lastStableFrameWasEarly = true;
+                if (trace is not null)
+                {
+                    trace.Early = true;
+                }
+
                 return early;
             }
         }
@@ -230,6 +272,7 @@ public sealed partial class ChaosModeTask
         var afterSequence = Volatile.Read(ref _lastSequence);
         for (var attempt = 0; attempt < StableCaptureAttempts; attempt++)
         {
+            var captureStarted = DateTimeOffset.Now;
             var captured = await context
                 .CaptureFrameNowAsync(FrameNowTimeout, cancellationToken)
                 .ConfigureAwait(false);
@@ -240,7 +283,17 @@ public sealed partial class ChaosModeTask
 
             if (IsStableFrame(captured, afterSequence, notBefore))
             {
+                if (trace is not null)
+                {
+                    trace.FinalCaptureMsHint = (DateTimeOffset.Now - captureStarted).TotalMilliseconds;
+                }
+
                 return captured;
+            }
+
+            if (trace is not null)
+            {
+                trace.Rejected++;
             }
 
             context.LogDebug(
@@ -309,17 +362,28 @@ public sealed partial class ChaosModeTask
         DateTimeOffset lastInput,
         TimeSpan settle,
         DateTimeOffset notBefore,
+        SettleTrace? trace,
         CancellationToken cancellationToken)
     {
         var decision = _lastDecisionSignature;
         if (decision is null || context.Frames is not IFrameSourceCaptureNow)
         {
+            if (trace is not null)
+            {
+                trace.Stop = decision is null ? BranchCollectSettleStop.NoDecision : BranchCollectSettleStop.NoCapture;
+            }
+
             return null;
         }
 
         var earliest = lastInput + GetAdaptiveSettleMinimum(settle);
         if (earliest + AdaptiveSettlePollInterval > notBefore)
         {
+            if (trace is not null)
+            {
+                trace.Stop = BranchCollectSettleStop.Short;
+            }
+
             return null;
         }
 
@@ -333,6 +397,11 @@ public sealed partial class ChaosModeTask
             // 剩下的时间不够再拍一帧并比较时，交给原逻辑等满设定值。
             if (pollStarted + AdaptiveSettlePollInterval > notBefore)
             {
+                if (trace is not null)
+                {
+                    trace.Stop = BranchCollectSettleStop.Deadline;
+                }
+
                 LogAdaptiveSettleFallback(context, polls, previousPoll, decision);
                 return null;
             }
@@ -342,18 +411,36 @@ public sealed partial class ChaosModeTask
                 .ConfigureAwait(false);
             if (captured is null)
             {
+                if (trace is not null)
+                {
+                    trace.Stop = BranchCollectSettleStop.NoCapture;
+                }
+
                 // 帧源不能主动拍帧（或这次没拍到）：保持原行为。
                 return null;
             }
 
+            var captureMs = (DateTimeOffset.Now - pollStarted).TotalMilliseconds;
             polls++;
             if (captured is IBgraFrameLease bgra && IsStableFrame(captured, afterSequence, earliest))
             {
                 var signature = FrameSignature.Compute(bgra.Frame);
                 var changeFromDecision = signature.MeanAbsoluteDifference(decision);
                 var changeFromPrevious = signature.MeanAbsoluteDifference(previousPoll);
+                trace?.Poll(
+                    captured,
+                    trace.Sampling ? bgra.Frame : null,
+                    signature,
+                    changeFromDecision,
+                    changeFromPrevious,
+                    captureMs);
                 if (IsSettledPageChange(changeFromDecision, changeFromPrevious))
                 {
+                    if (trace is not null)
+                    {
+                        trace.Stop = BranchCollectSettleStop.Settled;
+                    }
+
                     context.LogDebug(
                         $"[stable] 点击后 {(captured.CapturedAt - lastInput).TotalMilliseconds:0} ms 画面已切换并停稳"
                         + $"（与决策帧差异 {changeFromDecision:0.0} > {AdaptiveSettlePageChangedMae:0.0}，"
@@ -364,6 +451,17 @@ public sealed partial class ChaosModeTask
 
                 previousPoll = signature;
                 afterSequence = captured.Sequence;
+            }
+            else
+            {
+                // 不是 BGRA 帧，或比最短等待早 / 不比上一帧新：只记时间，不算差异。
+                trace?.Poll(
+                    captured,
+                    null,
+                    null,
+                    double.NaN,
+                    double.NaN,
+                    captureMs);
             }
 
             captured.Dispose();
@@ -540,6 +638,8 @@ public sealed partial class ChaosModeTask
             var frameSignature = FrameSignature.Compute(bgraFrameLease.Frame);
             // 稳定模式的自适应等待拿下一张帧和这张决策帧比较，判断点击之后页面是否已经变了。
             _lastDecisionSignature = frameSignature;
+            // 分支预测数据采集：settle 记录的决策帧序号 / 拍摄时间，等待过程截图的第 0 张。
+            _collect.RememberDecisionFrame(context, frameLease, bgraFrameLease.Frame);
             var frameChange = FrameTraceWriter.Measure(context.SessionId, frameSignature);
             var reusedRecognition = _reusableRecognition;
             // A handler that missed something asked for a fresh look: drop the cached result
@@ -735,6 +835,7 @@ public sealed partial class ChaosModeTask
             {
                 RouteIds = routedRoutes.Select(route => route.Id).ToArray()
             };
+            ObserveEventOptionPageLifecycle(page);
             var routedRoute = routedRoutes.FirstOrDefault();
             var routedConsumerId = routedRoute?.Id;
             var consumerId = ResolveFrameConsumerId(page, routedRoutes);
@@ -1046,6 +1147,19 @@ public sealed partial class ChaosModeTask
 
     /// <summary>决策提交后等待页面变化的帧数上限；超过就判定动作失败并重新决策。</summary>
     private const int RepairAfterSuppressedFrames = 4;
+
+    /// <summary>
+    /// 批次 W2（实机 2026-12-28 23:54）：「获得奖励」页点「领取」后画面慢慢渐变、文字不变，第一次点击
+    /// 常常没生效，要等满 4 帧 repair 再点一次才切页（a 机日志 [repair] route=obtain-reward 13 次，每次都是
+    /// repair 后重点才离开，每次白等约 5 秒）。只对 obtain-reward 缩短到 2 帧，其它路由不变。
+    /// </summary>
+    internal const int ObtainRewardRepairAfterSuppressedFrames = 2;
+
+    /// <summary>本路由动作提交后，最多只验证不重复决策的帧数（超过就 repair 重新决策）。</summary>
+    internal static int GetRepairAfterSuppressedFrames(string? routeId)
+        => string.Equals(routeId, "obtain-reward", StringComparison.Ordinal)
+            ? ObtainRewardRepairAfterSuppressedFrames
+            : RepairAfterSuppressedFrames;
 
     private string _suppressFingerprint = string.Empty;
 
@@ -1427,16 +1541,17 @@ public sealed partial class ChaosModeTask
                         }
 
                         _suppressFrames++;
-                        if (_suppressFrames <= RepairAfterSuppressedFrames)
+                        var repairAfterFrames = GetRepairAfterSuppressedFrames(delivery.ConsumerId);
+                        if (_suppressFrames <= repairAfterFrames)
                         {
                             page.Context.LogDebug(
                                 $"[decision] route={delivery.ConsumerId} 本页已决策，"
-                                + $"本帧只验证不重复决策（{_suppressFrames}/{RepairAfterSuppressedFrames}）。");
+                                + $"本帧只验证不重复决策（{_suppressFrames}/{repairAfterFrames}）。");
                             return;
                         }
 
                         page.Context.LogInfo(
-                            $"[repair] route={delivery.ConsumerId} 预期变化 {RepairAfterSuppressedFrames} 帧未出现，"
+                            $"[repair] route={delivery.ConsumerId} 预期变化 {repairAfterFrames} 帧未出现，"
                             + "判定本次动作失败，重新决策。",
                             "activity");
                         _suppressFrames = 0;

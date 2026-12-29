@@ -584,7 +584,7 @@ public sealed class ChaosEquipmentRulesTests
     // ---------------------------------------------------------------- h.handle_equipment 安装装备界面
 
     [Fact]
-    public async Task InstallPageRejectsSecondUniqueAndRefinesForArchivedMember()
+    public async Task InstallPageRejectsSecondUniqueForArchivedMemberAndGivesItToATeammate()
     {
         var page = new InstallPage("火花面具") { CandidateQuality = "传说" };
         var (task, context, input) = Setup(page, SlotPriorities, trackTarget: true, frame =>
@@ -593,7 +593,8 @@ public sealed class ChaosEquipmentRulesTests
 
         Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
 
-        AssertSingleClick(input, RefinePoint);
+        // 批次 W4：刷存档主战员不需要 → 默认分给其他主战员（第 2 号的 2 号位为空），不再提炼。
+        AssertSingleClick(input, MemberClickPoint(1));
         Assert.Equal(string.Empty, task.RunState.EquipmentNames[1]);
         Assert.Equal("乱世之触", task.RunState.EquipmentNames[0]);
         Assert.Contains(context.GetRecentLogs(), log => log.Contains("1/2/3号位一共只能装备一件独特装备", StringComparison.Ordinal));
@@ -639,7 +640,8 @@ public sealed class ChaosEquipmentRulesTests
 
         Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
 
-        AssertSingleClick(input, RefinePoint);
+        // 批次 W4：刷存档主战员不要 → 默认分给其他主战员（第 2 号），不再提炼。
+        AssertSingleClick(input, MemberClickPoint(1));
         Assert.Equal(string.Empty, task.RunState.EquipmentNames[1]);
         Assert.Contains(context.GetRecentLogs(), log => log.Contains("独特装备名额留给配置的", StringComparison.Ordinal));
     }
@@ -806,6 +808,21 @@ public sealed class ChaosEquipmentRulesTests
         AssertSingleClick(input, MemberClickPoint(1));
         Assert.Equal("拷问工具箱", task.RunState.EquipmentNames[1]);
         Assert.Contains(context.GetRecentLogs(), log => log.Contains("绑定第2号主战员", StringComparison.Ordinal));
+        // 批次 W3：认出 3 个主战员标签时记下队伍位次，「存储数据收集完成」页按它认存档。
+        Assert.Equal(1, task.RunState.TargetMemberPosition);
+    }
+
+    [Fact]
+    public async Task InstallPageWithTwoMemberTagsDoesNotRecordTheTeamPosition()
+    {
+        // 批次 W3：只认出 2 个主战员标签时，位次可能错位，不记。
+        var page = new InstallPage("拷问工具箱") { CandidateQuality = "史诗", MemberCount = 2, TargetMember = 1 };
+        var (task, context, _) = Setup(page, SlotPriorities, trackTarget: true);
+
+        await task.RunOnceAsync(context, CancellationToken.None);
+
+        Assert.Contains(context.GetRecentLogs(), log => log.Contains("绑定第2号主战员", StringComparison.Ordinal));
+        Assert.Null(task.RunState.TargetMemberPosition);
     }
 
     [Fact]
@@ -944,9 +961,10 @@ public sealed class ChaosEquipmentRulesTests
         Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
 
         Assert.Equal(expected, task.RunState.ChaosEquipmentEscape);
-        // 未配置的独特装备不占名额：刷存档主战员不要，直接提炼。
+        // 未配置的独特装备不占名额：刷存档主战员不要。批次 W4：默认分给其他主战员（第 2 号），不再提炼；
+        // 混沌装备不符重开照常安排（上面的断言）。
         Assert.Equal(string.Empty, task.RunState.EquipmentNames[2]);
-        AssertSingleClick(input, RefinePoint);
+        AssertSingleClick(input, MemberClickPoint(1));
     }
 
     [Fact]

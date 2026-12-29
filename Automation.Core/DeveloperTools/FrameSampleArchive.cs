@@ -446,6 +446,66 @@ internal static class FramePngWriter
         WriteChunk(stream, "IEND", []);
     }
 
+    /// <summary>
+    /// 8 位灰度 PNG（颜色类型 0）。每行用 Up 滤波（减上一行）、Optimal 压缩：游戏画面上下相邻行很像，
+    /// 960×540 的一帧约 0.2–0.35 MB（RGBA 不滤波约 0.6–1.1 MB）。分支预测采集的轮询截图用它（后台线程）。
+    /// </summary>
+    public static void WriteGray8(string path, int width, int height, ReadOnlySpan<byte> gray)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (width <= 0 || height <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(width), "图片尺寸必须大于零。");
+        }
+
+        if (gray.Length < checked(width * height))
+        {
+            throw new ArgumentException("灰度像素数据长度不足。", nameof(gray));
+        }
+
+        var raw = new byte[checked((width + 1) * height)];
+        var target = 0;
+        for (var y = 0; y < height; y++)
+        {
+            raw[target++] = 2;
+            var row = gray.Slice(y * width, width);
+            if (y == 0)
+            {
+                row.CopyTo(raw.AsSpan(target, width));
+            }
+            else
+            {
+                var above = gray.Slice((y - 1) * width, width);
+                for (var x = 0; x < width; x++)
+                {
+                    raw[target + x] = unchecked((byte)(row[x] - above[x]));
+                }
+            }
+
+            target += width;
+        }
+
+        using var compressed = new MemoryStream();
+        using (var zlib = new ZLibStream(compressed, CompressionLevel.Optimal, leaveOpen: true))
+        {
+            zlib.Write(raw);
+        }
+
+        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+        stream.Write(Signature);
+        Span<byte> header = stackalloc byte[13];
+        BinaryPrimitives.WriteInt32BigEndian(header[..4], width);
+        BinaryPrimitives.WriteInt32BigEndian(header.Slice(4, 4), height);
+        header[8] = 8;
+        header[9] = 0;
+        header[10] = 0;
+        header[11] = 0;
+        header[12] = 0;
+        WriteChunk(stream, "IHDR", header);
+        WriteChunk(stream, "IDAT", compressed.GetBuffer().AsSpan(0, checked((int)compressed.Length)));
+        WriteChunk(stream, "IEND", []);
+    }
+
     private static byte[] CreateRawRgba(BgraFrame frame)
     {
         var rowLength = checked(frame.Width * 4);

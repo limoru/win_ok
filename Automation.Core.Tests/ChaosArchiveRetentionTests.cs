@@ -244,7 +244,7 @@ public sealed class ChaosArchiveRetentionTests
         // 第 1 个是刷存档主战员（价值再高也不看），删第 2 个。
         AssertSingleClickAt(input, Center(Trash2));
         Assert.NotNull(task.RunState.StorageDeleteClickedAt);
-        Assert.Contains(context.GetRecentLogs(), log => log.Contains("存档是第1个，保留它", StringComparison.Ordinal));
+        Assert.Contains(context.GetRecentLogs(), log => log.Contains("存档是第1列，保留它", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -295,7 +295,7 @@ public sealed class ChaosArchiveRetentionTests
         await task.RunOnceAsync(context, CancellationToken.None);
         // 头像在第 3 列（x≈0.78），保留第 3 个，先删第 1 个。
         AssertSingleClickAt(input, Center(Trash1));
-        Assert.Contains(context.GetRecentLogs(), log => log.Contains("存档是第3个", StringComparison.Ordinal));
+        Assert.Contains(context.GetRecentLogs(), log => log.Contains("存档是第3列", StringComparison.Ordinal));
     }
 
     [Fact]

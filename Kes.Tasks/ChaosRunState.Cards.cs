@@ -1,3 +1,5 @@
+using Automation.Core.Diagnostics;
+
 namespace Kes.Tasks;
 
 /// <summary>Phase of the cross-frame <c>select_card</c> session (Python utils.py:1479).</summary>
@@ -65,6 +67,24 @@ public sealed partial class ChaosRunState
     /// <summary>最近一次推进选卡会话的帧号；隔太久说明页面已经换过，重新开始。</summary>
     public long CardSelectFrameSequence { get; set; }
 
+    /// <summary>
+    /// 批次 W1（实机 2026-12-28）：TargetScroll 上一次滚动时那一帧的画面签名。下一帧和它比，
+    /// 画面基本没变就说明这次滚动没生效。
+    /// </summary>
+    public FrameSignature? CardSelectTargetScrollSignature { get; set; }
+
+    /// <summary>批次 W1：TargetScroll 连续几次滚动后画面基本没变。</summary>
+    public int CardSelectTargetIneffectiveScrolls { get; set; }
+
+    /// <summary>
+    /// 批次 W1（实机 2026-12-28 23:32）：置上 <see cref="PendingCardSelectionConfirm"/> 时的选卡提示原文。
+    /// 另一个选卡页（提示不同）不能继承这个“已选中、待确认”状态。
+    /// </summary>
+    public string PendingCardSelectionConfirmPrompt { get; set; } = string.Empty;
+
+    /// <summary>批次 W1：最近一次在同一个选卡页上看到待确认状态的帧号；隔太久就是另一个页面。</summary>
+    public long PendingCardSelectionConfirmFrameSequence { get; set; }
+
     public void ResetCardSelectSession()
     {
         CardSelectPhase = CardSelectPhase.None;
@@ -76,6 +96,16 @@ public sealed partial class ChaosRunState
         CardSelectUpScrolls = 0;
         CardSelectTargetScrolls = 0;
         CardSelectFrameSequence = 0;
+        CardSelectTargetScrollSignature = null;
+        CardSelectTargetIneffectiveScrolls = 0;
+    }
+
+    /// <summary>批次 W1：选卡页“已选中、待确认”状态连同它所属的页面一起清掉。</summary>
+    public void ClearPendingCardSelectionConfirm()
+    {
+        PendingCardSelectionConfirm = false;
+        PendingCardSelectionConfirmPrompt = string.Empty;
+        PendingCardSelectionConfirmFrameSequence = 0;
     }
 
     public void ResetCardRewardRetry()
@@ -94,6 +124,7 @@ public sealed partial class ChaosRunState
     private void ResetCardFlowState()
     {
         ResetCardSelectSession();
+        ClearPendingCardSelectionConfirm();
         ResetCardRewardRetry();
         ResetFlashEffectRetry();
         MemberDeckCards = new Dictionary<string, string>(StringComparer.Ordinal);

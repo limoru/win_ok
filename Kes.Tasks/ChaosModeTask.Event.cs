@@ -170,7 +170,11 @@ public sealed partial class ChaosModeTask
         // Python utils.py:4145-4183：精密加工记忆 / 雕琢记忆事件。
         // 排在「已点过的选项」等待逻辑前面：从雕琢记忆页面回到事件页时，上次点的雕琢选项还在，
         // 不提前判断就会一直等待而选不到「离开」。选中的正是已点过的选项时仍交给等待逻辑，避免第三次激活。
-        var precisionOption = FindPrecisionMemoryEventOption(page, selectable, out var leavingPrecision);
+        // 批次 W2：已试过（点过之后又回到同一页）的选项不再被这里选中，否则会和下面的换选项来回切换。
+        var precisionOption = FindPrecisionMemoryEventOption(
+            page,
+            ExcludeTriedEventOptions(page, options, selectable, keepAllWhenEmpty: false),
+            out var leavingPrecision);
         if (precisionOption is not null && !IsPendingEventOption(page, precisionOption))
         {
             page.Context.LogInfo(
@@ -198,24 +202,40 @@ public sealed partial class ChaosModeTask
                 // "放过士兵移除1张所选卡牌" event earlier. Treat it as select+confirm and stop.
                 if (page.State.PendingEventOptionAttempts >= EventOptionConfirmAttempts)
                 {
+                    // 批次 W2（实机 2026-12-29 00:07）：点过之后页面离开过、又回到选项文字完全相同的页面
+                    // （「询问情况」类选项）时，记为已试过，改在没试过的选项里按原优先级规则选；
+                    // 全部试过才按原逻辑等待。只是没离开过（页面还没切走）时照旧等待，不点第三次。
+                    var untried = TrySwitchFromReturnedEventOption(page, options, pendingOption, selectable);
+                    if (untried is null)
+                    {
+                        page.Context.LogInfo(
+                            $"事件选项已点击 {page.State.PendingEventOptionAttempts} 次（选中+确认），不再重复点击，等待页面变化。",
+                            "warning");
+                        return true;
+                    }
+
+                    selectable = untried;
+                }
+                else
+                {
+                    page.State.PendingEventOptionAttempts++;
                     page.Context.LogInfo(
-                        $"事件选项已点击 {page.State.PendingEventOptionAttempts} 次（选中+确认），不再重复点击，等待页面变化。",
-                        "warning");
+                        page.State.PendingEventOptionAttempts == 1
+                            ? $"选择事件选项：{pendingOption.Description}"
+                            : $"确认事件选项（第二次点击）：{pendingOption.Description}",
+                        "activity");
+                    await ClickEventOptionAsync(page, pendingOption, cancellationToken).ConfigureAwait(false);
                     return true;
                 }
-
-                page.State.PendingEventOptionAttempts++;
-                page.Context.LogInfo(
-                    page.State.PendingEventOptionAttempts == 1
-                        ? $"选择事件选项：{pendingOption.Description}"
-                        : $"确认事件选项（第二次点击）：{pendingOption.Description}",
-                    "activity");
-                await ClickEventOptionAsync(page, pendingOption, cancellationToken).ConfigureAwait(false);
-                return true;
             }
-
-            ClearPendingEventOption(page.State);
+            else
+            {
+                ClearPendingEventOption(page.State);
+            }
         }
+
+        // 批次 W2：同一选项页会话里已试过的选项（点过之后又回到同一页）不再参与后面的选择。
+        selectable = ExcludeTriedEventOptions(page, options, selectable, keepAllWhenEmpty: true);
 
         // Python utils.py:4208-4224：事件任务区域里有宝箱类图标就优先点第 1 个（最上、最左）。
         var treasure = FindEventTreasureFeature(page);
@@ -267,8 +287,14 @@ public sealed partial class ChaosModeTask
 
         if (chosen is null)
         {
+            // Python utils.py:4280-4296 的装备优先级用实际生效的那份（_equipment_priority：已装独特装备时
+            // 去掉其他号位的独特装备）。拉黑过滤也用它判断「获得的装备是不是刷取需要的」。
+            var equipmentPriority = Enumerable.Range(0, 3)
+                .SelectMany(slot => EffectiveEquipmentPriority(page, slot))
+                .ToArray();
+
             // Python utils.py:4261-4278：拉黑任务（子序列匹配），全部被拉黑时兜底用原列表。
-            selectable = FilterBlacklistedEventOptions(page, selectable);
+            selectable = FilterBlacklistedEventOptions(page, selectable, equipmentPriority, out var exemptedOptions);
 
             // 批次 R：删卡选项下调到最后（见上面 demoteRemovalOptions）。排在拉黑之后：
             // 拉黑是用户明确不要的选项，没被拉黑的删卡选项排在被拉黑的选项前面。
@@ -287,12 +313,21 @@ public sealed partial class ChaosModeTask
             }
 
             // Python utils.py:4280-4296：1、2、3 号位装备优先级 + 任务优先级，逐个关键词从左到右找选项。
-            // 装备优先级用实际生效的那份（_equipment_priority：已装独特装备时去掉其他号位的独特装备）。
-            var equipmentPriority = Enumerable.Range(0, 3)
-                .SelectMany(slot => EffectiveEquipmentPriority(page, slot))
-                .Concat(page.Context.Config.GetStringList("任务优先级"));
+            // 批次 W5：拆成「装备优先级」「任务优先级」两步（按关键词顺序找，拆开结果不变），中间插一步：
+            // 无视拉黑留下来的卡牌 / 闪光选项按奖励页卡牌列表 / 闪光优先级的顺序选（装备类的豁免选项
+            // 本来就会被装备优先级这一步选上）。
             chosen = FindByPriority(selectable, equipmentPriority, out var priorityKeyword);
-            if (chosen is not null)
+            if (chosen is null)
+            {
+                chosen = FindNeededExemptedEventOption(page, selectable, exemptedOptions);
+            }
+
+            if (chosen is null)
+            {
+                chosen = FindByPriority(selectable, page.Context.Config.GetStringList("任务优先级"), out priorityKeyword);
+            }
+
+            if (chosen is not null && priorityKeyword.Length > 0)
             {
                 page.Context.LogInfo($"优先选择「{priorityKeyword}」-> 描述: {chosen.Description}", "activity");
             }
@@ -472,29 +507,66 @@ public sealed partial class ChaosModeTask
     /// <summary>
     /// Python utils.py:4261-4278：去掉描述以任一拉黑词为子序列的选项，逐个记日志；全部被拉黑时兜底用原列表。
     /// 空白拉黑项被忽略（有意差异：Python 的空字符串是任何描述的子序列，会让所有选项都算被拉黑而走兜底）。
+    /// 有意差异（实机 2026-12-28 23:28，用户 2026-12-29 更正）：被拉黑词命中的选项，只有它获得的东西是刷取需要的
+    /// （装备在生效的装备优先级里、卡牌在奖励页卡牌列表里、闪光命中闪光优先级，规则见
+    /// <see cref="ChaosEventOptionRules.FindFarmingNeed"/>）才不过滤，放进 <paramref name="exemptedOptions"/>，
+    /// 由调用方优先选它；不需要的照常拉黑。
     /// </summary>
     private static List<EventOption> FilterBlacklistedEventOptions(
         ChaosModePage page,
-        List<EventOption> options)
+        List<EventOption> options,
+        IReadOnlyList<string> equipmentPriority,
+        out IReadOnlyList<EventOption> exemptedOptions)
     {
+        exemptedOptions = [];
         var blacklist = page.Context.Config.GetStringList("拉黑任务");
         if (blacklist.Count == 0)
         {
             return options;
         }
 
-        var filtered = options
-            .Where(option => !blacklist.Any(keyword =>
-                !string.IsNullOrWhiteSpace(keyword)
-                && ChaosCardRecognition.IsSubsequence(keyword, option.Description)))
-            .ToList();
-        if (filtered.Count < options.Count)
+        var rewardCardList = GetCardRewardPriority(page);
+        var flashPriority = page.Context.Config.GetStringList("闪光优先级");
+        var filtered = new List<EventOption>(options.Count);
+        var exempted = new List<(EventOption Option, EventOptionFarmingNeed Need)>();
+        foreach (var option in options)
         {
+            var blacklisted = blacklist.Any(keyword =>
+                !string.IsNullOrWhiteSpace(keyword)
+                && ChaosCardRecognition.IsSubsequence(keyword, option.Description));
+            if (!blacklisted)
+            {
+                filtered.Add(option);
+                continue;
+            }
+
+            var need = ChaosEventOptionRules.FindFarmingNeed(
+                option.Description,
+                equipmentPriority,
+                rewardCardList,
+                flashPriority);
+            if (need is not null)
+            {
+                filtered.Add(option);
+                exempted.Add((option, need));
+            }
+        }
+
+        if (filtered.Count < options.Count || exempted.Count > 0)
+        {
+            var exemptedNote = exempted.Count > 0
+                ? $"（其中{exempted.Count}个获得的东西是刷取需要的，无视拉黑）"
+                : string.Empty;
             page.Context.LogInfo(
-                $"拉黑任务关键词: {string.Join('、', blacklist)}，过滤前{options.Count}个，过滤后{filtered.Count}个。");
+                $"拉黑任务关键词: {string.Join('、', blacklist)}，过滤前{options.Count}个，过滤后{filtered.Count}个。{exemptedNote}");
             foreach (var option in options.Where(option => !filtered.Contains(option)))
             {
                 page.Context.LogInfo($"  已拉黑: 描述: {option.Description}");
+            }
+
+            foreach (var (option, need) in exempted)
+            {
+                page.Context.LogInfo($"  无视拉黑（刷取需要：{need.Describe()}）: 描述: {option.Description}");
             }
         }
 
@@ -504,7 +576,41 @@ public sealed partial class ChaosModeTask
             return options;
         }
 
+        exemptedOptions = exempted.Select(item => item.Option).ToArray();
         return filtered;
+    }
+
+    /// <summary>
+    /// 批次 W5：无视拉黑留下来、还在候选里的选项，按奖励页卡牌列表 / 闪光优先级的顺序选
+    /// （<see cref="ChaosEventOptionRules.FindNeededCardOrFlashOption"/>）。排在装备优先级之后、任务优先级之前。
+    /// </summary>
+    private static EventOption? FindNeededExemptedEventOption(
+        ChaosModePage page,
+        IReadOnlyList<EventOption> selectable,
+        IReadOnlyList<EventOption> exemptedOptions)
+    {
+        var candidates = exemptedOptions.Where(selectable.Contains).ToArray();
+        if (candidates.Length == 0)
+        {
+            return null;
+        }
+
+        var index = ChaosEventOptionRules.FindNeededCardOrFlashOption(
+            candidates.Select(option => option.Description).ToArray(),
+            GetCardRewardPriority(page),
+            page.Context.Config.GetStringList("闪光优先级"),
+            out var need);
+        if (index < 0 || need is null)
+        {
+            return null;
+        }
+
+        var chosen = candidates[index];
+        var source = need.Kind == EventOptionNeedKind.Card ? "奖励页卡牌列表" : "闪光优先级";
+        page.Context.LogInfo(
+            $"无视拉黑（刷取需要：{need.Describe()}），按{source}「{need.MatchedPriority}」选择 -> 描述: {chosen.Description}",
+            "activity");
+        return chosen;
     }
 
     [ChaosFeatureRoutes("事件奖励图标")]
@@ -561,7 +667,7 @@ public sealed partial class ChaosModeTask
             return $"event-task-treasure:{treasure.FeatureName}@{treasure.CenterX(page.Frame.Width):0.00},{treasure.CenterY(page.Frame.Height):0.00}";
         }
 
-        return "event-task-option";
+        return ResolveEventOptionActionKey(page);
     }
 
     private static DateTimeOffset ResolveOperationTimestamp(ChaosModePage page)
@@ -575,27 +681,19 @@ public sealed partial class ChaosModeTask
     private static bool ContainsCjk(string value)
         => value.Any(character => character is >= '\u4e00' and <= '\u9fff');
     /// <summary>
-    /// Python utils.py:4289-4296：逐个关键词（从前往后），每个关键词从左到右找描述以它为子序列的选项。
-    /// 空白关键词被跳过（有意差异：Python 的空字符串会直接选中最左边的选项）。
+    /// Python utils.py:4289-4296：逐个关键词（从前往后），每个关键词从左到右找描述以它为子序列的选项
+    /// （规则见 <see cref="ChaosEventOptionRules.FindByPriority"/>）。
     /// </summary>
     private static EventOption? FindByPriority(
         IReadOnlyList<EventOption> options,
         IEnumerable<string> priorities,
         out string matchedKeyword)
     {
-        foreach (var keyword in priorities.Where(keyword => !string.IsNullOrWhiteSpace(keyword)))
-        {
-            var matched = options.FirstOrDefault(option =>
-                ChaosCardRecognition.IsSubsequence(keyword, option.Description));
-            if (matched is not null)
-            {
-                matchedKeyword = keyword;
-                return matched;
-            }
-        }
-
-        matchedKeyword = string.Empty;
-        return null;
+        var index = ChaosEventOptionRules.FindByPriority(
+            options.Select(option => option.Description).ToArray(),
+            priorities,
+            out matchedKeyword);
+        return index < 0 ? null : options[index];
     }
 
     private static ValueTask ClickEventOptionAsync(
@@ -645,7 +743,156 @@ public sealed partial class ChaosModeTask
         page.State.PendingEventOptionKey = BuildEventOptionKey(option.Description);
         // 选中即完成两次点击（选中 + 确认），后续不再补点。
         page.State.PendingEventOptionAttempts = EventOptionConfirmAttempts;
+        // 批次 W2：记下点选时整页的选项文字，之后用来判断「又回到了同一页」。点击之前写，
+        // 帧总线异步运行时点击期间处理的帧也能看到。
+        page.State.PendingEventOptionPageSignature = BuildEventOptionPageSignature(RecognizeEventOptions(page));
+        page.State.PendingEventOptionFrameSequence = page.FrameSequence;
+        page.State.PendingEventOptionLeftPage = false;
         await ClickEventOptionTwiceAsync(page, option, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 批次 W2：整页选项文字的签名（每个选项只保留文字和数字，按横坐标排序后拼接）。
+    /// 签名相同就是「选项文字完全相同的选项页」。
+    /// </summary>
+    private static string BuildEventOptionPageSignature(IReadOnlyList<EventOption> options)
+        => string.Join(
+            '|',
+            options
+                .OrderBy(option => option.CenterX)
+                .ThenBy(option => option.CenterY)
+                .Select(option => new string(option.Description.Where(char.IsLetterOrDigit).ToArray())));
+
+    /// <summary>
+    /// 批次 W2：点选（选中+确认）之后，本帧路由里没有 event-task（不是事件选项页）就记下「已离开选项页」。
+    /// 每帧在路由之后调用（帧总线和逐帧两条路径都调用），不点击、不改其他状态。
+    /// </summary>
+    private static void ObserveEventOptionPageLifecycle(ChaosModePage page)
+    {
+        var state = page.State;
+        if (state.PendingEventOptionLeftPage
+            || state.PendingEventOptionAttempts < EventOptionConfirmAttempts
+            || string.IsNullOrWhiteSpace(state.PendingEventOptionKey)
+            || string.IsNullOrEmpty(state.PendingEventOptionPageSignature)
+            || page.FrameSequence <= state.PendingEventOptionFrameSequence
+            || page.Observation.RouteIds.Contains("event-task", StringComparer.Ordinal))
+        {
+            return;
+        }
+
+        state.PendingEventOptionLeftPage = true;
+        page.Context.LogDebug(
+            $"[event-option] 帧 #{page.FrameSequence} 不是事件选项页（路由={(page.Observation.RouteIds.Count == 0 ? "无" : string.Join("、", page.Observation.RouteIds))}），"
+            + $"已点选的选项「{state.PendingEventOptionKey}」之后页面离开过选项页。");
+    }
+
+    /// <summary>
+    /// 批次 W2：点过之后离开过、又回到选项文字完全相同的选项页时为 true（本帧会把待确认选项记为已试过）。
+    /// </summary>
+    private static bool IsReturnedToSameEventOptionPage(ChaosModePage page, IReadOnlyList<EventOption> options)
+        => page.State.PendingEventOptionLeftPage
+           && page.State.PendingEventOptionAttempts >= EventOptionConfirmAttempts
+           && !string.IsNullOrWhiteSpace(page.State.PendingEventOptionKey)
+           && options.Count > 0
+           && string.Equals(
+               page.State.PendingEventOptionPageSignature,
+               BuildEventOptionPageSignature(options),
+               StringComparison.Ordinal);
+
+    /// <summary>
+    /// 批次 W2：回到同一选项页时，把待确认选项记为已试过并返回没试过的选项（按原顺序），调用方在其中
+    /// 按原优先级规则重新选择；没有回到同一页（页面还没切走）或全部试过时返回 null，调用方按原逻辑等待。
+    /// </summary>
+    private static List<EventOption>? TrySwitchFromReturnedEventOption(
+        ChaosModePage page,
+        IReadOnlyList<EventOption> options,
+        EventOption pendingOption,
+        List<EventOption> selectable)
+    {
+        if (!IsReturnedToSameEventOptionPage(page, options))
+        {
+            return null;
+        }
+
+        var state = page.State;
+        var signature = BuildEventOptionPageSignature(options);
+        if (!string.Equals(state.TriedEventOptionPageSignature, signature, StringComparison.Ordinal))
+        {
+            state.TriedEventOptionKeys.Clear();
+            state.TriedEventOptionPageSignature = signature;
+        }
+
+        state.TriedEventOptionKeys.Add(state.PendingEventOptionKey);
+        // 下次再离开、再回来才算新的一次「回到同一页」。
+        state.PendingEventOptionLeftPage = false;
+        var untried = ExcludeTriedEventOptions(page, options, selectable, keepAllWhenEmpty: false);
+        if (untried.Count == 0)
+        {
+            page.Context.LogInfo(
+                $"事件选项「{pendingOption.Description}」点过之后又回到了同一页，本页 {state.TriedEventOptionKeys.Count} 个选项都已试过，不再换选项，按原逻辑等待页面变化。",
+                "warning");
+            return null;
+        }
+
+        page.Context.LogInfo(
+            $"事件选项「{pendingOption.Description}」点过（选中+确认）之后又回到了选项文字完全相同的页面，记为已试过；"
+            + $"改在没试过的 {untried.Count} 个选项里按原优先级规则选择。",
+            "activity");
+        state.PendingEventOptionKey = string.Empty;
+        state.PendingEventOptionAttempts = 0;
+        state.PendingEventOptionPageSignature = string.Empty;
+        state.PendingEventOptionFrameSequence = 0;
+        return untried;
+    }
+
+    /// <summary>
+    /// 批次 W2：去掉本选项页会话里已试过的选项。当前页的选项签名和已试过记录所属的页不同时不过滤。
+    /// <paramref name="keepAllWhenEmpty"/> 为 true 时全部都试过就原样返回（兜底，正常流程不会走到）。
+    /// </summary>
+    private static List<EventOption> ExcludeTriedEventOptions(
+        ChaosModePage page,
+        IReadOnlyList<EventOption> options,
+        List<EventOption> selectable,
+        bool keepAllWhenEmpty)
+    {
+        var state = page.State;
+        if (state.TriedEventOptionKeys.Count == 0
+            || !string.Equals(
+                state.TriedEventOptionPageSignature,
+                BuildEventOptionPageSignature(options),
+                StringComparison.Ordinal))
+        {
+            return selectable;
+        }
+
+        var untried = selectable
+            .Where(option => !state.TriedEventOptionKeys.Contains(BuildEventOptionKey(option.Description)))
+            .ToList();
+        return untried.Count == 0 && keepAllWhenEmpty ? selectable : untried;
+    }
+
+    /// <summary>
+    /// 批次 W2：事件选项动作键。回到同一选项页、要换选项的那一帧用新的键（-altN），不被上一次点选的
+    /// 「等页面变化」抑制；换选之后的帧继续用同一个键，照常等待页面变化。
+    /// </summary>
+    private static string ResolveEventOptionActionKey(ChaosModePage page)
+    {
+        var options = RecognizeEventOptions(page);
+        var state = page.State;
+        var sameTriedPage = state.TriedEventOptionKeys.Count > 0
+                            && string.Equals(
+                                state.TriedEventOptionPageSignature,
+                                BuildEventOptionPageSignature(options),
+                                StringComparison.Ordinal);
+        var tried = sameTriedPage ? state.TriedEventOptionKeys.Count : 0;
+        // 本帧会把待确认选项记为已试过（见 TrySwitchFromReturnedEventOption），键提前算成记完之后的值。
+        if (IsReturnedToSameEventOptionPage(page, options)
+            && !(sameTriedPage && state.TriedEventOptionKeys.Contains(state.PendingEventOptionKey)))
+        {
+            tried++;
+        }
+
+        return tried == 0 ? "event-task-option" : $"event-task-option-alt{tried}";
     }
 
     private static bool IsRemovalEventOption(string description)
@@ -665,6 +912,8 @@ public sealed partial class ChaosModeTask
     {
         state.PendingEventOptionKey = string.Empty;
         state.PendingEventOptionAttempts = 0;
+        // 批次 W2：选项页会话结束（换了页面 / 新节点 / 自动恢复），已试过的记录一起清掉。
+        state.ResetEventOptionReturnTracking();
     }
 
     private static ValueTask ClickFeatureAsync(

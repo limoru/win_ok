@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Automation.Core.Targeting;
 
@@ -26,8 +27,10 @@ public sealed partial class ChaosModeTask
         long Frame,
         string StateKey);
 
-    private static void WriteClickSample(ChaosModePage page, RelativePoint point, string message)
+    /// <param name="timing">批次 W7：点击的分段计时；这里补上写路由样本（smp）和采集 OnClick（col）两段。</param>
+    private static void WriteClickSample(ChaosModePage page, RelativePoint point, string message, ClickTiming? timing = null)
     {
+        var started = Stopwatch.GetTimestamp();
         page.State.LastClickRelativeX = point.X;
         page.State.LastClickRelativeY = point.Y;
         var sample = new RouteClickSample(
@@ -39,7 +42,18 @@ public sealed partial class ChaosModeTask
             page.FrameSequence,
             page.Observation?.StateKey.Value ?? string.Empty);
         page.Context.LogInfo(JsonSerializer.Serialize(sample, BranchLogJsonOptions), RouteSampleLogTag);
+        var sampled = Stopwatch.GetTimestamp();
+        if (timing is not null)
+        {
+            timing.SampleMs = Stopwatch.GetElapsedTime(started, sampled).TotalMilliseconds;
+            timing.BeforeCollectMs = Stopwatch.GetElapsedTime(timing.Started, sampled).TotalMilliseconds;
+        }
+
         // 分支预测数据采集的 action 记录（ChaosModeTask.Collect.cs）；随后的 MarkInputDispatched 不再重复记。
-        page.Collector?.OnClick(page, point, message ?? string.Empty);
+        page.Collector?.OnClick(page, point, message ?? string.Empty, timing);
+        if (timing is not null)
+        {
+            timing.CollectMs = Stopwatch.GetElapsedTime(sampled).TotalMilliseconds;
+        }
     }
 }

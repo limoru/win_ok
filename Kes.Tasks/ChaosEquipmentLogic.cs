@@ -17,6 +17,13 @@ public sealed record ChaosEquipmentCandidate(
 
 public sealed record ChaosEquipmentInstallDecision(bool ShouldInstall, string Reason);
 
+/// <summary>
+/// 刷存档主战员不需要的免费装备分给哪位其他主战员（<see cref="ChaosEquipmentLogic.ChooseTeammate"/>）。
+/// <c>MemberIndex</c> 是安装装备页主战员行的下标（0 起，队伍顺序）；为 null 表示没人能接收，
+/// <c>Reason</c> 写选这位的原因或没人能接收的原因（进日志）。
+/// </summary>
+public sealed record ChaosTeammateChoice(int? MemberIndex, string Reason);
+
 /// <summary>主战员某个装备位的取色结果；RGB 只用于日志。</summary>
 public readonly record struct ChaosSlotQualityReading(string? Quality, string EmptyProbeRgb, string QualityProbeRgb);
 
@@ -38,6 +45,12 @@ public static class ChaosEquipmentLogic
 
     /// <summary>⚙「混沌装备不符重开」（Python CHAOS_EQUIPMENT_RESTART_KEY，默认 False）。</summary>
     public const string ChaosEquipmentRestartKey = "混沌装备不符重开";
+
+    /// <summary>
+    /// ⚙「不需要的装备分给队友」（C# 新增，默认开）：获得装备页面上刷存档主战员不需要的装备分给其他主战员；
+    /// 关闭时和 Python 一样直接点「提炼」。
+    /// </summary>
+    public const string UnneededEquipmentToTeammateKey = "不需要的装备分给队友";
 
     /// <summary>node_status["chaos_equipment_escape"]：打完第一层 Boss 后退出重开。</summary>
     public const string ChaosEscapeAfterFirstBoss = "after_first_boss";
@@ -571,6 +584,69 @@ public static class ChaosEquipmentLogic
             .Select((quality, index) => (quality, index))
             .Any(item => item.index != slot
                          && string.Equals(item.quality, UniqueQualityByColor, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// 有意差异（实机 2026-12-28，用户 2026-12-29 要求）：Python 把刷存档主战员不需要的免费装备直接提炼；
+    /// C# 默认分给其他主战员。规则：
+    /// <list type="number">
+    /// <item>候选 = 安装装备页认出的主战员行里除刷存档主战员（<paramref name="targetIndex"/>）以外的，按队伍顺序（从上到下）；</item>
+    /// <item>去掉本件装备已经分配失败过的（<paramref name="rejectedMembers"/>：选中后确认按钮仍为灰色、或确认后没离开本页）；</item>
+    /// <item>独特装备：去掉其他装备位已经是独特装备（颜色「传说」）的人（与 <see cref="HasUniqueInOtherSlot"/> 相同）；</item>
+    /// <item>剩下的人里该装备位为空（取色为空串）的优先，取队伍顺序第一个；都不空就取队伍顺序第一个。取色读不到（null）不算空。</item>
+    /// </list>
+    /// 一个都不剩返回 <c>MemberIndex = null</c>，调用方退回「提炼」。
+    /// </summary>
+    /// <param name="memberQualities">每一行主战员 3 个装备位的实时取色（<see cref="MemberEquipmentQualities"/> 的 Quality），按队伍顺序。</param>
+    public static ChaosTeammateChoice ChooseTeammate(
+        IReadOnlyList<IReadOnlyList<string?>> memberQualities,
+        int targetIndex,
+        int slot,
+        bool candidateUnique,
+        IReadOnlyCollection<int> rejectedMembers)
+    {
+        ArgumentNullException.ThrowIfNull(memberQualities);
+        ArgumentNullException.ThrowIfNull(rejectedMembers);
+        var slotLabel = (slot + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var others = Enumerable.Range(0, memberQualities.Count)
+            .Where(index => index != targetIndex)
+            .ToArray();
+        if (others.Length == 0)
+        {
+            return new(null, "没有认出其他主战员那一行");
+        }
+
+        var receivable = others.Where(index => !rejectedMembers.Contains(index)).ToArray();
+        if (receivable.Length == 0)
+        {
+            return new(
+                null,
+                $"其他主战员（第{string.Join("、", others.Select(index => index + 1))}号）选中后都没能完成接收（确认按钮仍为灰色或确认后未离开本页）");
+        }
+
+        if (candidateUnique)
+        {
+            var free = receivable
+                .Where(index => !HasUniqueInOtherSlot(memberQualities[index], slot))
+                .ToArray();
+            if (free.Length == 0)
+            {
+                return new(null, "独特装备限制：其他主战员的其他装备位都已是独特装备");
+            }
+
+            receivable = free;
+        }
+
+        foreach (var index in receivable)
+        {
+            var qualities = memberQualities[index];
+            if (slot < qualities.Count && qualities[slot] is { Length: 0 })
+            {
+                return new(index, $"第{index + 1}号主战员的{slotLabel}号位为空");
+            }
+        }
+
+        return new(receivable[0], $"其他主战员的{slotLabel}号位都不空，按队伍顺序选第{receivable[0] + 1}号");
     }
 
     /// <summary>

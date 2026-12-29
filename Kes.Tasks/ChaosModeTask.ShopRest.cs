@@ -1184,11 +1184,13 @@ public sealed partial class ChaosModeTask
             }
 
             page.ExpectCenterConfirmationAfterAction("休息");
+            // 批次 W1（实机 2026-12-29 00:12）：休息图标一直在闪（落点差异 40–42），豁免画面变化校验。
             await ClickPointAsync(
                     page,
                     restPoint,
                     "检测到休息界面，点击休息",
-                    cancellationToken)
+                    cancellationToken,
+                    animatedPage: true)
                 .ConfigureAwait(false);
             page.State.AwaitingRestConfirmation = true;
             page.State.RestConfirmationStartedAt = DateTimeOffset.Now;
@@ -1435,17 +1437,35 @@ public sealed partial class ChaosModeTask
             page.Context.LogDebug($"右下角选牌操作提示: 「{actionTip.Text}」");
         }
 
+        // 批次 W1：冥想后的「待冥想卡」窗口在闪光选卡页上不计时；新的选卡页不继承旧页面的“已选中、待确认”。
+        if (selectAction is "闪光" or "灵光")
+        {
+            KeepMeditationTargetWindowOnCardSelectPage(page);
+        }
+
+        DropPendingCardSelectionConfirmFromOtherPage(page, prompt.Text);
+
         // 选卡页是"选中 → 确认"两步：选完卡后必须点底部确认，页面才会推进。
         // 之前只选卡不确认，导致同一张卡被反复点击。
         if (page.State.PendingCardSelectionConfirm)
         {
-            var selectionConfirm = FindFooterConfirmBox(page);
-            if (selectionConfirm is not null)
+            // 批次 W1（实机 2026-12-28 23:32）：提交按钮的文字是这一页的动作词（「赋予闪光」「重新闪光」…），
+            // 不一定是「确认」；灰色（未激活）时不点。
+            var selectionConfirm = FindSelectCardSubmitButton(page, selectAction);
+            if (selectionConfirm is not null && !IsButtonActive(page.Frame, selectionConfirm))
             {
-                page.State.PendingCardSelectionConfirm = false;
+                if (WaitOrReturnToSelectionOnGreySubmit(page, action, selectionConfirm))
+                {
+                    return true;
+                }
+            }
+            else if (selectionConfirm is not null)
+            {
+                page.State.ClearPendingCardSelectionConfirm();
                 page.State.ResetRecognitionMiss(CardSelectionConfirmMissKey);
+                page.State.ResetRecognitionMiss(CardSelectionGreyConfirmKey);
                 page.Context.LogInfo(
-                    $"卡牌{action}已选好，点击确认提交选择。",
+                    $"卡牌{action}已选好，点击「{selectionConfirm.Text.Trim()}」提交选择。",
                     "activity");
                 await ClickFooterConfirmAsync(
                         page,
@@ -1455,7 +1475,10 @@ public sealed partial class ChaosModeTask
                     .ConfigureAwait(false);
                 return true;
             }
+        }
 
+        if (page.State.PendingCardSelectionConfirm)
+        {
             // 确认按钮可能是模板/颜色判断失败（同装备页那次），两帧后按底部固定热点兜底，
             // 否则会一直重选同一张卡。
             var confirmMiss = page.State.IncrementRecognitionMiss(CardSelectionConfirmMissKey);
@@ -1468,7 +1491,7 @@ public sealed partial class ChaosModeTask
             }
 
             page.State.ResetRecognitionMiss(CardSelectionConfirmMissKey);
-            page.State.PendingCardSelectionConfirm = false;
+            page.State.ClearPendingCardSelectionConfirm();
             page.Context.LogInfo(
                 $"卡牌{action}已选中但未识别到确认按钮，按底部确认热点提交。",
                 "warning");
@@ -1505,59 +1528,23 @@ public sealed partial class ChaosModeTask
 
         // 冥想后的闪光页：优先重新闪光「需要冥想的那张卡」，而不是闪光优先级里排第一的卡，
         // 否则会把已经拿到的好闪光（例如「明灭剑 无限」）换掉。
-        var meditationTargetCard = page.State.SnowMeditationTargetCard;
-        var meditationTargetActive = meditationTargetCard.Length > 0
-            && page.FrameSequence - page.State.SnowMeditationTargetFrameSequence <= 12;
-        if (meditationTargetActive)
+        // 有意差异（批次 W1，实机 2026-12-28 23:32）：冥想后的页面是整副卡组的「赋予闪光」选卡页，待冥想卡
+        // 常常不在第一屏。原来“当前画面没有就取消冥想”会白花冥想费用；现在按选卡流程（先滚到目标主战员、
+        // 再逐页向下）只找这张卡，到底都没有才由选卡收尾点「跳过 / 取消」并重置冥想状态。
+        // 点中之后走同一套单选锁 + 待确认，下一帧不会再点一次（再点会取消选中）。
+        if (selectAction is "闪光" or "灵光" && IsMeditationTargetActive(page))
         {
-            var meditationTarget = meditationTargetCard;
-            var meditationIndex = -1;
-            for (var index = 0; index < cards.Count; index++)
-            {
-                var name = cards[index].Name;
-                if (name.Length > 0
-                    && (name.Contains(meditationTarget, StringComparison.Ordinal)
-                        || meditationTarget.Contains(name, StringComparison.Ordinal)))
-                {
-                    meditationIndex = index;
-                    break;
-                }
-            }
-
-            if (meditationIndex < 0)
-            {
-                // 三选一里没有目标闪光：冥想只会白花信用点并把现有卡换差，直接取消。
-                var cancelMeditation = FindCardSelectionCancelOrSkip(page);
-                page.State.SnowMeditationTargetCard = string.Empty;
-                if (cancelMeditation is not null)
-                {
-                    page.Context.LogInfo(
-                        $"冥想三选一没有目标闪光（待冥想卡：{meditationTarget}），取消本次冥想。",
-                        "warning");
-                    await ClickTextAsync(page, cancelMeditation, "取消没有目标闪光的冥想", cancellationToken)
-                        .ConfigureAwait(false);
-                    return true;
-                }
-
-                page.Context.LogInfo(
-                    $"冥想三选一没有目标闪光（待冥想卡：{meditationTarget}），但没有取消按钮，保持本帧不动。",
-                    "warning");
-                return true;
-            }
-
-            if (meditationIndex >= 0)
+            var meditationTarget = page.State.SnowMeditationTargetCard;
+            var visible = cards.Any(card => ChaosShopLogic.MatchesPriorityName(card.Name.Trim(), meditationTarget));
+            if (page.State.CardSelectPhase == CardSelectPhase.None)
             {
                 page.Context.LogInfo(
-                    $"冥想闪光：优先重新闪光「{cards[meditationIndex].Name}」（待冥想卡：{meditationTarget}）。",
+                    $"冥想闪光：优先重新闪光待冥想卡「{meditationTarget}」"
+                    + (visible ? "（当前画面可见）。" : "（当前画面没有，按选卡流程翻页查找）。"),
                     "activity");
-                await ClickPointAsync(
-                        page,
-                        new RelativePoint(cards[meditationIndex].X, cards[meditationIndex].Y),
-                        $"选择卡牌「{cards[meditationIndex].Name}」",
-                        cancellationToken)
-                    .ConfigureAwait(false);
-                return true;
             }
+
+            priority = [meditationTarget];
         }
 
         // Python select_card：按配置卡名逐页找、到底后点「跳过 / 取消」，都没有才兜底补选。
@@ -1571,8 +1558,8 @@ public sealed partial class ChaosModeTask
 
         if (outcome.Completed)
         {
-            // 冥想/复制/闪光：选中之后还要点确认
-            page.State.PendingCardSelectionConfirm = true;
+            // 冥想/复制/闪光：选中之后还要点确认（批次 W1：记下属于哪个选卡页）
+            MarkPendingCardSelectionConfirm(page, prompt.Text);
         }
 
         if (!outcome.Handled && selectAction is "闪光" or "灵光")
@@ -2048,11 +2035,20 @@ public sealed partial class ChaosModeTask
     /// <summary>
     /// The copy-card page animates its cards in. A click computed from a frame older than this
     /// can point at where a card was during the animation instead of where it is now.
+    /// 批次 W1（实机 2026-12-29 00:13）：原来 500ms 比一帧的处理时间（OCR + 路由 + 分发，帧龄常在 700ms+）还短，
+    /// 永远“尚未稳定”；快速模式放宽到 2 秒。
     /// </summary>
-    private static readonly TimeSpan CopyCardMaxFrameAge = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan CopyCardMaxFrameAge = TimeSpan.FromSeconds(2);
 
     private static bool IsCopyCardFrameFresh(ChaosModePage page)
     {
+        // 批次 W1：稳定模式本来就是点击后等待、再用之后才开始拍的新帧做决策，不再看帧龄
+        // （稳定模式每帧约 780ms，500ms 的帧龄判断永远不成立）。
+        if (IsStableMode(page.Context))
+        {
+            return true;
+        }
+
         var capturedAt = page.Observation.CapturedAt;
         return capturedAt == default
                || DateTimeOffset.Now - capturedAt <= CopyCardMaxFrameAge;

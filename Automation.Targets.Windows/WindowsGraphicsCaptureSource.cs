@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using SharpGen.Runtime;
 using Vortice.Direct3D;
@@ -45,6 +46,13 @@ internal sealed class WindowsGraphicsCaptureSource : IDisposable
     }
 
     public CapturedWindowFrame Capture(nint windowHandle, CancellationToken cancellationToken)
+        => Capture(windowHandle, cancellationToken, null);
+
+    /// <summary>
+    /// 批次 W7：<paramref name="timer"/> 不为 null 时累加抓取（会话准备 + 等帧池出帧）和像素转换
+    /// （CopyResource + Map + 复制 + 裁到客户区）的耗时。只计时。
+    /// </summary>
+    public CapturedWindowFrame Capture(nint windowHandle, CancellationToken cancellationToken, CaptureTimer? timer)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (windowHandle == 0 || !IsWindow(windowHandle))
@@ -59,10 +67,15 @@ internal sealed class WindowsGraphicsCaptureSource : IDisposable
 
             try
             {
+                var started = Stopwatch.GetTimestamp();
                 EnsureSession(windowHandle);
                 cancellationToken.ThrowIfCancellationRequested();
                 using var frame = WaitForFrame(cancellationToken);
-                return ReadFrame(windowHandle, frame);
+                var grabbed = Stopwatch.GetTimestamp();
+                var result = ReadFrame(windowHandle, frame);
+                timer?.AddGrab(grabbed - started);
+                timer?.AddConvert(Stopwatch.GetTimestamp() - grabbed);
+                return result;
             }
             catch
             {

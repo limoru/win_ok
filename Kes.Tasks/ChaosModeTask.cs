@@ -85,13 +85,16 @@ public sealed partial class ChaosModeTask : ITaskModule
     /// before the tap landed (or a reused OCR result) shows the same hint again and used to
     /// produce a second tap on whatever the game had already switched to.
     /// </summary>
-    private static bool TryBeginOneShotClick(ChaosModePage page, string actionKey)
+    private static bool TryBeginOneShotClick(
+        ChaosModePage page,
+        string actionKey,
+        int retryFrames = ClosePageRetryFrames)
     {
         var fingerprint = page.Observation.Fingerprint.Value;
         if (page.State.OneShotClickKeys.TryGetValue(actionKey, out var previous)
             && string.Equals(previous, fingerprint, StringComparison.Ordinal)
             && page.State.OneShotClickFrames.TryGetValue(actionKey, out var frame)
-            && page.FrameSequence - frame < ClosePageRetryFrames)
+            && page.FrameSequence - frame < retryFrames)
         {
             page.Context.LogDebug($"[one-shot] {actionKey} 本页已点过，等待页面变化，不重复点击。");
             return false;
@@ -418,6 +421,7 @@ public sealed partial class ChaosModeTask : ITaskModule
             {
                 RouteIds = observedRoutes.Select(route => route.Id).ToArray()
             };
+            ObserveEventOptionPageLifecycle(page);
             RouteObserver?.Invoke(new ChaosRouteTrace(
                 page.FrameSequence,
                 page.Observation.RouteIds,
@@ -1579,7 +1583,9 @@ public sealed partial class ChaosModeTask : ITaskModule
             return false;
         }
 
-        if (!TryBeginOneShotClick(page, "obtain-reward"))
+        // 批次 W2（实机 2026-12-28 23:54）：帧总线对 obtain-reward 只等 2 帧就 repair 重点，
+        // 同页防重点的窗口跟着缩到 3 帧，否则画面文字没变时 repair 那一帧仍会被挡下。
+        if (!TryBeginOneShotClick(page, "obtain-reward", ObtainRewardRepairAfterSuppressedFrames + 1))
         {
             return true;
         }
@@ -2201,7 +2207,8 @@ public sealed partial class ChaosModeTask : ITaskModule
     private static async ValueTask<bool> EnsureClickScreenStillCurrentAsync(
         ChaosModePage page,
         string message,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool animatedPage = false)
     {
         var capturedAt = page.Observation.CapturedAt;
         if (capturedAt == default)
@@ -2245,6 +2252,13 @@ public sealed partial class ChaosModeTask : ITaskModule
             var before = Automation.Core.Diagnostics.FrameSignature.Compute(page.Frame);
             var after = Automation.Core.Diagnostics.FrameSignature.Compute(fresh.Frame);
             var change = before.MeanAbsoluteDifference(after);
+            // 批次 W6（实机 2026-12-28 23:48）：动画页面的整屏差异被特效带到 35.7–39.2，不再按整屏判断换页，
+            // 改比固定界面文字（锚点），见 ChaosModeTask.AnimatedClick.cs。
+            if (animatedPage)
+            {
+                return VerifyAnimatedPageStillCurrent(page, fresh.Frame, message, age, change);
+            }
+
             if (double.IsNaN(change) || change > ClickCorroborationMaeThreshold)
             {
                 page.Context.LogInfo(
@@ -2494,13 +2508,20 @@ public sealed partial class ChaosModeTask : ITaskModule
                || text.Contains("无法使用", StringComparison.Ordinal);
     }
 
+    /// <param name="animatedPage">
+    /// 批次 W1（实机 2026-12-28 23:36 / 23:48、12-29 00:12）：已知会自己动的页面（闪光效果页的卡面特效、
+    /// 休息页的休息图标）。整屏差异 28–33、落点差异 32–42 都是动画，不是换页；豁免整屏 / 落点差异拦截，
+    /// 其它保护（帧龄上限、点击后用新帧、禁止点击的控件、旧帧重新截图核对是否已换页）照旧。只由调用处显式传入。
+    /// 批次 W6：旧帧重新截图核对（第一道复核）对动画页面改比锚点区域，不再看整屏差异（ChaosModeTask.AnimatedClick.cs）。
+    /// </param>
     private static async ValueTask ClickPointAsync(
         ChaosModePage page,
         RelativePoint point,
         string message,
         CancellationToken cancellationToken,
         bool ignoreRegionChange = false,
-        TimeSpan? maximumFrameAge = null)
+        TimeSpan? maximumFrameAge = null,
+        bool animatedPage = false)
     {
         var clamped = point.Clamp();
         ArmRouteGroup(page, message);
@@ -2524,6 +2545,8 @@ public sealed partial class ChaosModeTask : ITaskModule
         {
             page.State.SkipClickFreshnessOnce = false;
             page.State.ForceRecognitionRefresh = true;
+            // 批次 W7：耗时细分（只计时），写进 [click] sent 行和采集 action 记录的 in。
+            var skipCheckTiming = new ClickTiming(Stopwatch.GetTimestamp());
             page.Context.LogInfo(
                 $"[click] skip-check msg=\"{message}\" （本次画面变化由上一次动作造成）",
                 "analysis");
@@ -2531,8 +2554,14 @@ public sealed partial class ChaosModeTask : ITaskModule
                 $"{message}，点击 ({clamped.X:0.000}, {clamped.Y:0.000})。",
                 "activity");
             page.State.LastClickBlocked = false;
+            skipCheckTiming.LogsWritten();
             await page.Context.ClickRelativeAsync(clamped, cancellationToken).ConfigureAwait(false);
-            WriteClickSample(page, clamped, message);
+            skipCheckTiming.Input = page.Context.LastInput;
+            WriteClickSample(page, clamped, message, skipCheckTiming);
+            page.Context.LogInfo(
+                $"[click] sent msg=\"{message}\" input={Stopwatch.GetElapsedTime(skipCheckTiming.Started).TotalMilliseconds:0}ms"
+                + FormatClickTiming(skipCheckTiming),
+                "analysis");
             // 动作已发出：下一帧必须用新画面重新识别，不能再复用动作前的识别结果。
             page.State.ForceRecognitionRefresh = true;
             page.State.LastActionFrameSequence = page.FrameSequence;
@@ -2564,7 +2593,7 @@ public sealed partial class ChaosModeTask : ITaskModule
         // A stale decision frame is only checked against whatever the capture loop produced;
         // when nothing newer exists the old mechanism silently lets the click through. Pay one
         // capture instead and compare, so a page that swapped in the meantime is never clicked.
-        if (!await EnsureClickScreenStillCurrentAsync(page, message, cancellationToken)
+        if (!await EnsureClickScreenStillCurrentAsync(page, message, cancellationToken, animatedPage)
                 .ConfigureAwait(false))
         {
             return;
@@ -2582,6 +2611,15 @@ public sealed partial class ChaosModeTask : ITaskModule
                 : null;
             var stale = screenChange is >= ClickFreshnessMaeThreshold
                         || (!ignoreRegionChange && regionChange is >= ClickRegionMaeThreshold);
+            var animatedExempt = animatedPage && stale;
+            if (animatedExempt)
+            {
+                stale = false;
+                page.Context.LogInfo(
+                    $"[click] animated msg=\"{message}\" age={frameAgeMs:0}ms mae={screenChange?.ToString("0.0") ?? "-"} region={regionChange?.ToString("0.0") ?? "-"} 动画页面，跳过画面变化校验",
+                    "analysis");
+            }
+
             if (stale)
             {
                 page.State.ConsecutiveStaleClickBlocks++;
@@ -2604,19 +2642,27 @@ public sealed partial class ChaosModeTask : ITaskModule
 
             page.State.ConsecutiveStaleClickBlocks = 0;
             var inputStarted = Stopwatch.GetTimestamp();
+            // 批次 W7：耗时细分（只计时），写进 [click] sent 行和采集 action 记录的 in。
+            var clickTiming = new ClickTiming(inputStarted);
             page.Context.LogInfo(
                 $"[click] ok msg=\"{message}\" x={clamped.X:0.000} y={clamped.Y:0.000} age={frameAgeMs:0}ms mae={screenChange?.ToString("0.0") ?? "-"} region={regionChange?.ToString("0.0") ?? "-"}",
                 "analysis");
             page.Context.LogInfo(
-                $"{message}，点击 ({clamped.X:0.000}, {clamped.Y:0.000})，帧龄={frameAgeMs:0}ms，画面差异={screenChange?.ToString("0.0") ?? "-"}。",
+                $"{message}，点击 ({clamped.X:0.000}, {clamped.Y:0.000})，帧龄={frameAgeMs:0}ms，画面差异={screenChange?.ToString("0.0") ?? "-"}"
+                + (animatedExempt
+                    ? $"，落点差异={regionChange?.ToString("0.0") ?? "-"}（动画页面，跳过画面变化校验）。"
+                    : "。"),
                 "activity");
             page.State.LastClickBlocked = false;
+            clickTiming.LogsWritten();
             await page.Context.ClickRelativeAsync(clamped, cancellationToken).ConfigureAwait(false);
-            WriteClickSample(page, clamped, message);
+            clickTiming.Input = page.Context.LastInput;
+            WriteClickSample(page, clamped, message, clickTiming);
             // The click line is written before the input call, so the dispatch cost was
             // invisible; log it to attribute slow handlers (e.g. the event double tap).
             page.Context.LogInfo(
-                $"[click] sent msg=\"{message}\" input={Stopwatch.GetElapsedTime(inputStarted).TotalMilliseconds:0}ms",
+                $"[click] sent msg=\"{message}\" input={Stopwatch.GetElapsedTime(inputStarted).TotalMilliseconds:0}ms"
+                + FormatClickTiming(clickTiming),
                 "analysis");
             // 动作已发出：下一帧必须用新画面重新识别，不能再复用动作前的识别结果。
             page.State.ForceRecognitionRefresh = true;
@@ -3102,6 +3148,11 @@ public sealed partial class ChaosModeTask : ITaskModule
             return ResolveEventTaskActionKey(page);
         }
 
+        if (string.Equals(routeId, "leave", StringComparison.Ordinal))
+        {
+            return ResolveLeaveActionKey(page);
+        }
+
         if (string.Equals(routeId, "snow-season", StringComparison.Ordinal))
         {
             return $"{ResolveSnowSeasonActionStage(page)}-{page.State.SnowSeasonInputVersion}";
@@ -3379,8 +3430,12 @@ public sealed partial class ChaosModeTask : ITaskModule
             LastDispatchedActionDescription = description;
             LastDispatchedActionExpectsCenterConfirmation = _expectsCenterConfirmation;
             _expectsCenterConfirmation = false;
+            // 批次 W7：拖动 / 滚动 / 按键的耗时细分（[input] sent 行；点击已在 [click] sent 行写过）。
+            LogNonClickInputSent(this, description, ref _loggedInputSequence);
             Collector?.OnInputMarked(this, description);
         }
+
+        private long _loggedInputSequence;
 
         public void ExpectCenterConfirmationAfterAction(string reason)
         {
@@ -4072,6 +4127,8 @@ public sealed partial class ChaosModeTask : ITaskModule
     {
         if (!page.State.EquipmentInstallAwaitingConfirm)
         {
+            ForgetTeammateEquipmentAfterLeavingInstallPage(page);
+            ForgetTargetInstallDecisionAfterLeavingInstallPage(page);
             return;
         }
 
@@ -4118,6 +4175,8 @@ public sealed partial class ChaosModeTask : ITaskModule
 
     private static void CompleteEquipmentInstallAttempt(ChaosModePage page, bool installed)
     {
+        EndTeammateEquipmentAttempt(page, installed);
+        EndTargetInstallAttempt(page, installed);
         if (!installed && page.State.PendingEquipmentInstall is { } pending)
         {
             page.State.EquipmentNames[pending.Slot] = pending.PreviousName;
@@ -4220,6 +4279,12 @@ public sealed partial class ChaosModeTask : ITaskModule
             var confirmState = FindFooterConfirmButtonState(page);
             if (confirmState.State == ConfirmButtonState.Disabled)
             {
+                // 批次 W5：刷存档主战员那一行也一样，点人后第一帧灰色先再等一帧（实机 00:11:20–24 画面滞后）。
+                if (ShouldWaitForTeammateConfirm(page) || ShouldWaitForTargetMemberConfirm(page))
+                {
+                    return true;
+                }
+
                 page.Context.LogInfo(
                     "安装装备确认按钮为灰色（未选中主战员），回到选人重新选择。",
                     "warning");
@@ -4411,7 +4476,24 @@ public sealed partial class ChaosModeTask : ITaskModule
             CheckChaosEquipmentDrop(page, candidate.OcrName);
         }
 
-        if (preferredMemberIndex is int preferredIndex)
+        // 批次 W5（实机 2026-12-29 00:11:20–24）：刚决定装给这一行、点了人但没确认成功又回到选人时，沿用点击前的决定：
+        // 不再按实时颜色刷新装备位（选中高亮会把该行的装备位取色变成「传说」），也不重新判定品质。
+        var reusedInstall = TryReuseTargetInstallDecision(page, candidate, preferredMemberIndex, isPurchasePage);
+        if (reusedInstall is not null)
+        {
+            candidate = candidate with
+            {
+                Priority = reusedInstall.Priority,
+                Rank = reusedInstall.Rank,
+                Name = reusedInstall.CandidateName
+            };
+            currentName = reusedInstall.CurrentName;
+            currentQuality = reusedInstall.CurrentQuality;
+            shouldInstall = true;
+            installReason = reusedInstall.Reason;
+        }
+
+        if (preferredMemberIndex is int preferredIndex && reusedInstall is null)
         {
             RefreshTargetEquipmentSlots(page, memberTags[preferredIndex]);
 
@@ -4500,6 +4582,12 @@ public sealed partial class ChaosModeTask : ITaskModule
                     "主战员选择点击被画面校验拦下，本帧不记录选人、不进入确认阶段，等待下一帧重新选择主战员。",
                     "warning");
                 return true;
+            }
+
+            if (!isPurchasePage)
+            {
+                // 批次 W5：记下点击前的决定，确认没成功回到选人时沿用（见 TryReuseTargetInstallDecision）。
+                RememberTargetInstallDecision(page, candidate, chosenIndex, targetLabel, currentName, currentQuality, installReason);
             }
 
             // Python utils.py:3415-3431（r.engraving.2 ③，所有模式）：候选不带刻印时覆盖会继承该位原刻印，
@@ -4595,19 +4683,60 @@ public sealed partial class ChaosModeTask : ITaskModule
         }
 
         // Python utils.py:3506：没开刷装备刻印时，刷存档主战员不需要的免费装备直接提炼。
+        // 有意差异（实机 2026-12-28，用户 2026-12-29 要求）：⚙「不需要的装备分给队友」（默认开）时先分给其他主战员
+        // （该装备位为空的优先，否则队伍顺序第一位，见 ChaosEquipmentLogic.ChooseTeammate）；认不出其他主战员那一行、
+        // 或他们都不能接收（独特装备限制 / 选中后确认按钮仍为灰色）时才退回「提炼」。刻印专业模式的提炼在上面，不受影响。
         var refineBox = FindRefineBox(page);
-        if (!engravingMode
+        if (!isPurchasePage
+            && !engravingMode
             && tracksTargetMember
-            && targetMemberIndex is not null
-            && refineBox is not null)
+            && targetMemberIndex is int unneededTargetIndex)
         {
-            page.Context.LogInfo(
-                $"{slot + 1}号位无需替换当前装备「{currentName}」({installReason})，刷存档主战员不需要的装备直接点击「提炼」",
-                "activity");
-            await ClickTextAsync(page, refineBox, "刷存档主战员不需要，点击提炼", cancellationToken)
-                .ConfigureAwait(false);
-            page.State.BossEquipmentRewardAwaitingAllocation = false;
-            return true;
+            var teammateEnabled = IsUnneededEquipmentToTeammateEnabled(page);
+            var teammateFallback = string.Empty;
+            if (teammateEnabled)
+            {
+                var (handled, fallbackReason) = await TryGiveUnneededEquipmentToTeammateAsync(
+                        page,
+                        memberTags,
+                        unneededTargetIndex,
+                        candidate,
+                        candidateUnique,
+                        currentName,
+                        installReason,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                if (handled)
+                {
+                    return true;
+                }
+
+                teammateFallback = $"，不能分给其他主战员（{fallbackReason}）";
+            }
+
+            if (refineBox is not null)
+            {
+                page.Context.LogInfo(
+                    $"{slot + 1}号位无需替换当前装备「{currentName}」({installReason}){teammateFallback}，刷存档主战员不需要的装备直接点击「提炼」",
+                    "activity");
+                await ClickTextAsync(page, refineBox, "刷存档主战员不需要，点击提炼", cancellationToken)
+                    .ConfigureAwait(false);
+                if (!page.State.LastClickBlocked)
+                {
+                    page.State.ResetTeammateEquipment();
+                }
+
+                page.State.BossEquipmentRewardAwaitingAllocation = false;
+                return true;
+            }
+
+            if (teammateEnabled)
+            {
+                page.Context.LogInfo(
+                    $"{slot + 1}号位装备「{candidate.Name}」刷存档主战员不需要{teammateFallback}，也没找到「提炼」按钮，等待下一帧。",
+                    "warning");
+                return false;
+            }
         }
 
         // Python utils.py:3522：其他主战员 = 除目标主战员以外的（目标为空时就是全部，可能随机到刷存档主战员本人）。
@@ -4927,6 +5056,8 @@ public sealed partial class ChaosModeTask : ITaskModule
         page.Context.LogInfo(
             $"刷存档主战员头像匹配成功，相似度={target.Confidence:0.0000}，绑定第{targetMemberIndex + 1}号主战员。",
             "activity");
+        // ⚙「存档保留条件」：记下队伍位次，「存储数据收集完成」页按它认刷存档主战员的存档（ArchiveRetention.cs）。
+        RecordTargetMemberPosition(page, targetMemberIndex, memberTags.Count);
         return targetMemberIndex;
     }
 
@@ -5211,11 +5342,13 @@ public sealed partial class ChaosModeTask : ITaskModule
             page.Context.LogInfo(
                 $"卡牌闪光事件: 检测到target卡牌，点击位置({targetPoint.X:0.000}, {targetPoint.Y:0.000})",
                 "activity");
+            // 批次 W1：闪光效果页是动画页面（卡面特效让整屏差异常在 28–33），豁免画面变化校验。
             await ClickPointAsync(
                     page,
                     targetPoint,
                     "选择 target 卡牌",
-                    cancellationToken)
+                    cancellationToken,
+                    animatedPage: true)
                 .ConfigureAwait(false);
             RecordFlashChoice(page, NearestCard(cards, targetPoint), flashPriority, ChaosFlashRecord.TargetSource);
             return true;
@@ -5263,7 +5396,8 @@ public sealed partial class ChaosModeTask : ITaskModule
                 page,
                 new RelativePoint(chosenCard.X, chosenCard.Y),
                 $"选择闪光卡牌「{chosenCard.Name}」",
-                cancellationToken)
+                cancellationToken,
+                animatedPage: true)
             .ConfigureAwait(false);
         // 命中闪光优先级时 source=priority，随机选的 source=random（随机分支里没有任何一张命中）。
         RecordFlashChoice(page, chosenCard, flashPriority, source: null);

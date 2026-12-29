@@ -38,6 +38,13 @@
     <None Update="TestAssets\FrameBus\main-member-flash-confirm-inactive.png" CopyToOutputDirectory="PreserveNewest" />
     <None Update="TestAssets\Features\copy-confirm-enabled.png" CopyToOutputDirectory="PreserveNewest" />
     <None Update="TestAssets\Features\copy-confirm-disabled.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="TestAssets\W1\grant-flash-page-window.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="TestAssets\W2\battle-end-keep-material.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="TestAssets\ArchivePage\data-collected-234235.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="TestAssets\W6\flash-effect-reflash-paid.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="TestAssets\W6\flash-effect-reflash-free.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="TestAssets\W6\rest-page.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="TestAssets\W6\close-page-task-complete.png" CopyToOutputDirectory="PreserveNewest" />
 
   </ItemGroup>
 </Project>

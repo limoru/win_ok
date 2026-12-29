@@ -530,26 +530,45 @@
                                                     <RowDefinition Height="Auto" />
                                                 </Grid.RowDefinitions>
 
-                                                <Grid Grid.Row="0">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="Auto" />
-                                                        <ColumnDefinition Width="*" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <Border Style="{StaticResource BadgeBorder}">
-                                                        <TextBlock Text="{Binding SelectedSession.ActivityStatusLabel, FallbackValue=空闲}"
-                                                                   Style="{StaticResource BadgeText}" />
-                                                    </Border>
-                                                    <TextBlock Grid.Column="1"
-                                                               Style="{StaticResource CaptionText}"
-                                                               HorizontalAlignment="Right"
-                                                               VerticalAlignment="Center"
-                                                               TextTrimming="CharacterEllipsis"
-                                                               Margin="12,0,0,0">
-                                                        <Run Text="{Binding SelectedSession.SessionId, Mode=OneWay}" />
-                                                        <Run Text=" · " />
-                                                        <Run Text="{Binding SelectedSession.StateLabel, Mode=OneWay}" />
-                                                    </TextBlock>
-                                                </Grid>
+                                                <!-- 会话状态条：底色同任务页会话卡片（运行中绿、已暂停橙、未启动/已停止灰、故障红、处理中蓝）。 -->
+                                                <Border Grid.Row="0"
+                                                        Background="{Binding SelectedSession.StatusBackgroundBrush}"
+                                                        BorderBrush="{Binding SelectedSession.StatusBorderBrush}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="8"
+                                                        Padding="10,6"
+                                                        ToolTip="{Binding SelectedSession.StatusHint}">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Style="{StaticResource BadgeBorder}" Background="White">
+                                                            <TextBlock Text="{Binding SelectedSession.ActivityStatusLabel, FallbackValue=空闲}"
+                                                                       Style="{StaticResource BadgeText}" />
+                                                        </Border>
+                                                        <StackPanel Grid.Column="1"
+                                                                    Orientation="Horizontal"
+                                                                    HorizontalAlignment="Right"
+                                                                    VerticalAlignment="Center"
+                                                                    Margin="12,0,0,0">
+                                                            <Ellipse Width="8"
+                                                                     Height="8"
+                                                                     Fill="{Binding SelectedSession.StatusAccentBrush}"
+                                                                     VerticalAlignment="Center"
+                                                                     Margin="0,0,6,0" />
+                                                            <TextBlock FontSize="12"
+                                                                       VerticalAlignment="Center"
+                                                                       TextTrimming="CharacterEllipsis">
+                                                                <Run Text="{Binding SelectedSession.SessionId, Mode=OneWay}" />
+                                                                <Run Text=" · " />
+                                                                <Run Text="{Binding SelectedSession.StatusLabel, Mode=OneWay}"
+                                                                     FontWeight="SemiBold"
+                                                                     Foreground="{Binding SelectedSession.StatusAccentBrush}" />
+                                                            </TextBlock>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Border>
 
                                                 <StackPanel Grid.Row="2">
                                                     <TextBlock Text="当前任务" Style="{StaticResource CaptionText}" />
@@ -798,9 +817,13 @@
                                                   Visibility="{Binding HasSessions, Converter={StaticResource BooleanToVisibilityConverter}}">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
+                                                <!-- 状态底色（SessionStatusPresentation）：运行中绿、已暂停橙、未启动/已停止灰、故障/需处理红、启动中…等蓝。 -->
                                                 <Border Style="{StaticResource FluentCard}"
+                                                        Background="{Binding StatusBackgroundBrush}"
+                                                        BorderBrush="{Binding StatusBorderBrush}"
                                                         Margin="0,0,0,8"
-                                                        Padding="16,12">
+                                                        Padding="16,12"
+                                                        AutomationProperties.Name="{Binding StatusLabel}">
                                                     <Grid>
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="44" />
@@ -825,8 +848,22 @@
                                                                            FontSize="14"
                                                                            FontWeight="SemiBold"
                                                                            VerticalAlignment="Center" />
-                                                                <Border Style="{StaticResource BadgeBorder}" Margin="8,0,0,0">
-                                                                    <TextBlock Text="{Binding StateLabel}" Style="{StaticResource BadgeText}" />
+                                                                <Border Style="{StaticResource BadgeBorder}"
+                                                                        Margin="8,0,0,0"
+                                                                        Background="White"
+                                                                        BorderBrush="{Binding StatusBorderBrush}"
+                                                                        BorderThickness="1"
+                                                                        ToolTip="{Binding StatusHint}">
+                                                                    <StackPanel Orientation="Horizontal">
+                                                                        <Ellipse Width="7"
+                                                                                 Height="7"
+                                                                                 Fill="{Binding StatusAccentBrush}"
+                                                                                 VerticalAlignment="Center"
+                                                                                 Margin="0,0,5,0" />
+                                                                        <TextBlock Text="{Binding StatusLabel}"
+                                                                                   Style="{StaticResource BadgeText}"
+                                                                                   Foreground="{Binding StatusAccentBrush}" />
+                                                                    </StackPanel>
                                                                 </Border>
                                                                 <TextBlock Text="{Binding AccountLabel}"
                                                                            Style="{StaticResource CaptionText}"
@@ -908,34 +945,60 @@
                                                         <StackPanel Grid.Column="2"
                                                                     Orientation="Horizontal"
                                                                     VerticalAlignment="Center">
-                                                            <Button Style="{StaticResource BaseButton}"
-                                                                    Foreground="{StaticResource AccentBrush}"
-                                                                    ToolTip="启动这个会话（已暂停时继续）"
+                                                            <!-- 按钮文字和可用状态跟着状态走：点下立刻显示「启动中…」等并禁用，禁用时 ToolTip 说明当前状态和下一步。 -->
+                                                            <Button Foreground="{StaticResource AccentBrush}"
+                                                                    MinWidth="80"
                                                                     Command="{Binding DataContext.StartSessionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                                     CommandParameter="{Binding}">
+                                                                <Button.Style>
+                                                                    <Style TargetType="{x:Type Button}" BasedOn="{StaticResource BaseButton}">
+                                                                        <Setter Property="ToolTip" Value="启动这个会话（已暂停时继续）" />
+                                                                        <Style.Triggers>
+                                                                            <Trigger Property="IsEnabled" Value="False">
+                                                                                <Setter Property="ToolTip" Value="{Binding StatusHint}" />
+                                                                            </Trigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </Button.Style>
                                                                 <StackPanel Orientation="Horizontal">
                                                                     <iconPacks:PackIconLucide Kind="Play" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,6,0" />
-                                                                    <TextBlock Text="启动" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" />
+                                                                    <TextBlock Text="{Binding StartButtonText}" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" />
                                                                 </StackPanel>
                                                             </Button>
-                                                            <Button Style="{StaticResource BaseButton}"
-                                                                    MinWidth="72"
-                                                                    ToolTip="暂停这个会话，点「启动」继续"
+                                                            <Button MinWidth="80"
                                                                     Command="{Binding DataContext.PauseSessionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                                     CommandParameter="{Binding}">
+                                                                <Button.Style>
+                                                                    <Style TargetType="{x:Type Button}" BasedOn="{StaticResource BaseButton}">
+                                                                        <Setter Property="ToolTip" Value="暂停这个会话，点「继续」接着运行" />
+                                                                        <Style.Triggers>
+                                                                            <Trigger Property="IsEnabled" Value="False">
+                                                                                <Setter Property="ToolTip" Value="{Binding StatusHint}" />
+                                                                            </Trigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </Button.Style>
                                                                 <StackPanel Orientation="Horizontal">
                                                                     <iconPacks:PackIconLucide Kind="Pause" Style="{StaticResource IconText}" Width="14" Height="14" Margin="0,0,6,0" />
-                                                                    <TextBlock Text="暂停" VerticalAlignment="Center" />
+                                                                    <TextBlock Text="{Binding PauseButtonText}" VerticalAlignment="Center" />
                                                                 </StackPanel>
                                                             </Button>
-                                                            <Button Style="{StaticResource BaseButton}"
-                                                                    MinWidth="72"
-                                                                    ToolTip="停止这个会话（断开窗口，任务方案可以重新选择）"
+                                                            <Button MinWidth="80"
                                                                     Command="{Binding DataContext.StopSessionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                                     CommandParameter="{Binding}">
+                                                                <Button.Style>
+                                                                    <Style TargetType="{x:Type Button}" BasedOn="{StaticResource BaseButton}">
+                                                                        <Setter Property="ToolTip" Value="停止这个会话（断开窗口，任务方案可以重新选择）" />
+                                                                        <Style.Triggers>
+                                                                            <Trigger Property="IsEnabled" Value="False">
+                                                                                <Setter Property="ToolTip" Value="{Binding StatusHint}" />
+                                                                            </Trigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </Button.Style>
                                                                 <StackPanel Orientation="Horizontal">
                                                                     <iconPacks:PackIconLucide Kind="Square" Style="{StaticResource IconText}" Width="13" Height="13" Margin="0,0,6,0" />
-                                                                    <TextBlock Text="停止" VerticalAlignment="Center" />
+                                                                    <TextBlock Text="{Binding StopButtonText}" VerticalAlignment="Center" />
                                                                 </StackPanel>
                                                             </Button>
                                                             <Border Width="1" Height="20" Margin="4,0,10,0" Background="{StaticResource RowSeparatorBrush}" />
