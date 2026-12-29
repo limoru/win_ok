@@ -1052,3 +1052,23 @@ private static bool IsCopyCardFrameFresh(ChaosModePage page)
 
 **顺带发现（计数偏大，不是耗时问题）**：22:38:58.457 探险结果计 `1/1`，22:38:59.937 同一张结果页又处理了一次（`[repair] route=expedition-result 预期变化 4 帧未出现`）→ `2/2`；
 实际本轮完成 3 局，但界面显示「胜率 4/4」（第2、3局各只计 1 次）。原因：`HandleExpeditionResultAsync` 末尾 `return false`，首局结果页在 repair 后又被路由处理了一次。
+
+## 记录 · 2026-12-29 23:08 商店又卡约 10 秒——和 22:34 的 B 段同一个原因（camp-dispatch-support 没加商店入口过渡守卫）
+
+**时间线（technical.log）**：
+
+```
+23:08:22.976  休息已完成 → 检测到rest特征，未找到「免费」 → 检测到德朗商店，且 node_status['shop']=True，进入商店
+23:08:23.001  检测到德朗商店入口，进入商店，点击 (0.366,0.133)      ← 这次点击没被「画面已变化」拦下
+23:08:23.484  休息/商店界面：逻辑已处理完，点击「派遣支援」，点击 (0.923,0.927)   ← 帧 #7242，route=camp-dispatch-support
+              （上一帧 #7240 route=rest 刚点了商店入口；这一帧 rest 谓词没命中，就被低优先级的 camp-dispatch-support 顶上）
+23:08:24.053 ~ 23:08:32.911  ×25 帧：「检测到rest特征…未找到免费」 + 「已点击德朗商店入口，等待商店页面出现；本帧不交给离开/跳过。」
+23:08:33.288  再次检测到德朗商店 → 23:08:33.311 点入口
+23:08:34.116  检测到德朗商店页面（23:08:34.171 起免费刷新正常）
+```
+
+- 卡顿：23:08:22.976（休息完成）→ 23:08:34.116（商店页）= **11.1 秒**，其中「等待商店页出现」9.2 秒 / 25 帧；本轮 23:04 / 23:05 / 23:07 三次正常进入商店都是 **~1.1 秒**（入口点击 → 商店页），所以 **多耗约 10 秒**。
+- 原因与 22:34 记录的 **B 段相同**：`camp-dispatch-support` 路由（`ChaosModeTask.Immortal.cs:65`，priority 118，谓词 `FindCampDispatchSupportEntry(page) is not null`，`HandleCampDispatchSupportEntryAsync` 不检查 `IsShopEntryTransitionPending`）在「刚点商店入口、商店页还没出来」那一帧命中，点掉「派遣支援」。
+- 之后 rest 走 `ShopRest.cs:1236` 的 `IsShopEntryTransitionActive(ShopEntryTransitionTimeout)`（超时 10 秒，`ShopRest.cs:22`）分支返回 true，每帧写「已点击德朗商店入口，等待商店页面出现」，白等到超时后在 23:08:33.288 重新识别、再点入口，23:08:34.116 才进商店。
+- 与 22:34 的区别：这次 23:08:23.001 的入口点击没被拦（22:34 那次先被「画面已变化」拦下，随后再点入口时又被派遣支援抢了一次，白等两个 10 秒约 21 秒）；这次只白等一个 10 秒。22:34 的 A 段（「点击冥想」没传 animatedPage）本次没出现。
+- 仍是 W2 那处遗漏：`leave` / `close-button` / `skip` 都加了 `IsShopEntryTransitionPending` 守卫，`camp-dispatch-support` 没加（见上文 22:34 记录 B 段第 2 点）。
