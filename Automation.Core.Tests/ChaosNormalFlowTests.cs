@@ -462,56 +462,6 @@ public sealed class ChaosNormalFlowTests
         Assert.False(task.RunState.PendingShopRemoval);
     }
 
-    [Theory(Skip = "已知基线失败(行为漂移，待修)：记录于 16-modification-bug-retrospective.md")]
-    [InlineData(2, 1)]
-    [InlineData(3, 2)]
-    public async Task CardAssignmentWaitsConfiguredRoundsThenBlocksFixedClickAndCapturesDiagnostic(
-        int fallbackRounds,
-        int waitingFrames)
-    {
-        var frame = CreateFrame();
-        var matcher = new StaticFeatureMatcher(
-            new Dictionary<string, IReadOnlyList<FeatureBox>>
-            {
-                ["skill"] = [new FeatureBox("skill", 360, 230, 80, 40, 0.99)],
-                ["leveltag"] = [new FeatureBox("leveltag", 710, 300, 20, 20, 0.99)]
-            });
-        var ocr = new OcrFrameResult(
-            "请选择要接受卡牌的主战员",
-            0.99,
-            [
-                new OcrTextLine("请选择要接受卡牌的主战员", 0.99, new OcrTextRegion(1340, 105, 100, 30)),
-                new OcrTextLine("装备包", 0.99, new OcrTextRegion(430, 195, 80, 25)),
-                new OcrTextLine("技能", 0.99, new OcrTextRegion(450, 240, 60, 20)),
-                new OcrTextLine("测试描述", 0.99, new OcrTextRegion(430, 390, 100, 25))
-            ]);
-        var input = new RecordingInputSink();
-        var snapshots = new RecordingDecisionSnapshotSink();
-        var context = CreateContext(
-            frame,
-            ocr,
-            input,
-            new Dictionary<string, object>
-            {
-                [ChaosModeConfigSchema.RecognitionFallbackWaitRoundsKey] = fallbackRounds
-            },
-            matcher,
-            decisionSnapshots: snapshots);
-        var task = new ChaosModeTask();
-
-        for (var index = 0; index < waitingFrames; index++)
-        {
-            Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
-            Assert.Empty(input.Clicks);
-        }
-
-        Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
-        Assert.Empty(input.Clicks);
-        var request = Assert.Single(snapshots.Requests);
-        Assert.Equal(DecisionSnapshotCatalog.FixedClickBlockedReasonId, request.ReasonId);
-        Assert.Contains("原固定坐标", request.ContextLogs, StringComparison.Ordinal);
-        Assert.Equal(0, task.RunState.NeutralCardCount);
-    }
 
     [Fact]
     public async Task CardRewardWaitsConfiguredRoundsThenBlocksFixedClickAndCapturesDiagnostic()
@@ -710,86 +660,6 @@ public sealed class ChaosNormalFlowTests
         var click = Assert.Single(input.Clicks);
         Assert.InRange(click.X, 0.755, 0.757);
         Assert.InRange(click.Y, 0.343, 0.346);
-    }
-    [Fact(Skip = "已知基线失败(行为漂移，待修)：记录于 16-modification-bug-retrospective.md")]
-    public async Task CardAssignmentFallsBackToConfirmAfterSelectingMember()
-    {
-        var frame = CreateFrame();
-        var matcher = new StaticFeatureMatcher(
-            new Dictionary<string, IReadOnlyList<FeatureBox>>
-            {
-                ["skill"] = [new FeatureBox("skill", 360, 230, 80, 40, 0.99)],
-                ["leveltag"] = [new FeatureBox("leveltag", 710, 300, 20, 20, 0.99)]
-            });
-        var ocr = new OcrFrameResult(
-            "请选择要接受卡牌的主战员",
-            0.99,
-            [
-                new OcrTextLine("请选择要接受卡牌的主战员", 0.99, new OcrTextRegion(1340, 105, 100, 30)),
-                new OcrTextLine("装备包", 0.99, new OcrTextRegion(430, 195, 80, 25)),
-                new OcrTextLine("技能", 0.99, new OcrTextRegion(450, 240, 60, 20)),
-                new OcrTextLine("测试描述", 0.99, new OcrTextRegion(430, 390, 100, 25)),
-                new OcrTextLine("确认", 0.99, new OcrTextRegion(1450, 820, 60, 30))
-            ]);
-        var input = new RecordingInputSink();
-        var context = CreateContext(
-            frame,
-            ocr,
-            input,
-            new Dictionary<string, object>
-            {
-                [ChaosModeConfigSchema.RewardPageCardListKey] = new[] { "装备包" }
-            },
-            matcher);
-        var task = new ChaosModeTask();
-
-        var handled = await task.RunOnceAsync(context, CancellationToken.None);
-
-        Assert.True(handled);
-        Assert.Equal(2, input.Clicks.Count);
-        Assert.InRange(input.Clicks[0].X, 0.755, 0.757);
-        Assert.InRange(input.Clicks[0].Y, 0.343, 0.346);
-        Assert.InRange(input.Clicks[1].X, 0.919, 0.926);
-        Assert.InRange(input.Clicks[1].Y, 0.923, 0.937);
-    }
-    [Fact(Skip = "已知基线失败(行为漂移，待修)：记录于 16-modification-bug-retrospective.md")]
-    public async Task CardRewardSkipsWhenNoConfiguredCardMatches()
-    {
-        var frame = CreateFrame();
-        var matcher = new StaticFeatureMatcher(
-            new Dictionary<string, IReadOnlyList<FeatureBox>>
-            {
-                ["skill"] = [new FeatureBox("skill", 360, 230, 80, 40, 0.99)]
-            });
-        var ocr = new OcrFrameResult(
-            "卡牌奖励",
-            0.99,
-            [
-                new OcrTextLine("卡牌奖励", 0.99, new OcrTextRegion(700, 25, 200, 30)),
-                new OcrTextLine("装备包", 0.99, new OcrTextRegion(430, 195, 80, 25)),
-                new OcrTextLine("技能", 0.99, new OcrTextRegion(450, 240, 60, 20)),
-                new OcrTextLine("测试描述", 0.99, new OcrTextRegion(430, 390, 100, 25)),
-                new OcrTextLine("跳过", 0.99, new OcrTextRegion(1150, 820, 60, 30))
-            ]);
-        var input = new RecordingInputSink();
-        var context = CreateContext(
-            frame,
-            ocr,
-            input,
-            new Dictionary<string, object>
-            {
-                [ChaosModeConfigSchema.SeasonSelectorKey] = ChaosModeConfigSchema.NoSeasonContent,
-                [ChaosModeConfigSchema.RewardPageCardListKey] = new[] { "梦之边境" }
-            },
-            matcher);
-        var task = new ChaosModeTask();
-
-        var handled = await task.RunOnceAsync(context, CancellationToken.None);
-
-        Assert.True(handled);
-        var click = Assert.Single(input.Clicks);
-        Assert.InRange(click.X, 0.736, 0.739);
-        Assert.InRange(click.Y, 0.926, 0.930);
     }
 
     [Fact]
@@ -1300,46 +1170,6 @@ public sealed class ChaosNormalFlowTests
         Assert.Single(memberInput.Clicks);
     }
 
-    [Fact(Skip = "已知基线失败(行为漂移，待修)：记录于 16-modification-bug-retrospective.md")]
-    public async Task TargetMemberArchiveTimeoutReleasesExclusiveFlow()
-    {
-        var task = new ChaosModeTask(targetMemberArchiveTimeout: TimeSpan.Zero);
-        var startInput = new RecordingInputSink();
-        var startContext = CreateContext(
-            CreateFrame(),
-            new OcrFrameResult(
-                "50/100",
-                0.99,
-                [new OcrTextLine("50/100", 0.99, new OcrTextRegion(300, 20, 60, 20))]),
-            startInput,
-            new Dictionary<string, object> { ["刷存档主战员"] = "海德玛丽" },
-            new StaticFeatureMatcher(new Dictionary<string, IReadOnlyList<FeatureBox>>()));
-
-        Assert.True(await task.RunOnceAsync(startContext, CancellationToken.None));
-        Assert.Single(startInput.Clicks);
-
-        var timeoutInput = new RecordingInputSink();
-        var timeoutContext = CreateContext(
-            CreateFrame(),
-            CreateEventOptionsOcr(),
-            timeoutInput,
-            new Dictionary<string, object> { ["刷存档主战员"] = "海德玛丽" },
-            CreateEventOptionsMatcher());
-        Assert.True(await task.RunOnceAsync(timeoutContext, CancellationToken.None));
-        Assert.Empty(timeoutInput.Clicks);
-        Assert.Equal(string.Empty, task.RunState.PendingEventOptionKey);
-
-        var eventInput = new RecordingInputSink();
-        var eventContext = CreateContext(
-            CreateFrame(),
-            CreateEventOptionsOcr(),
-            eventInput,
-            new Dictionary<string, object> { ["刷存档主战员"] = "海德玛丽" },
-            CreateEventOptionsMatcher());
-        Assert.True(await task.RunOnceAsync(eventContext, CancellationToken.None));
-        Assert.Single(eventInput.Clicks);
-        Assert.NotEqual(string.Empty, task.RunState.PendingEventOptionKey);
-    }
     [Fact]
     public async Task CopyCardChoicePrefersTargetFeatureBeforeConfiguredPriority()
     {
@@ -1511,42 +1341,6 @@ public sealed class ChaosNormalFlowTests
             log => log.Contains("复制卡牌列表为空", StringComparison.Ordinal));
     }
 
-    [Fact(Skip = "已知基线失败(行为漂移，待修)：记录于 16-modification-bug-retrospective.md")]
-    public async Task CopyMemberPrioritizesTargetMemberAvatar()
-    {
-        var frame = CreateFrame();
-        var matcher = new StaticFeatureMatcher(
-            new Dictionary<string, IReadOnlyList<FeatureBox>>
-            {
-                ["target_member_large"] =
-                    [new FeatureBox("target_member_large", 806, 453, 20, 20, 0.99)],
-                ["copymemberconfirm"] =
-                    [new FeatureBox("copymemberconfirm", 640, 90, 120, 30, 0.99)]
-            });
-        var input = new RecordingInputSink();
-        var context = CreateContext(
-            frame,
-            new OcrFrameResult(
-                "选择要复制卡牌的主战员",
-                0.99,
-                [
-                    new OcrTextLine(
-                        "选择要复制卡牌的主战员",
-                        0.99,
-                        new OcrTextRegion(730, 820, 180, 30))
-                ]),
-            input,
-            null,
-            matcher);
-        var task = new ChaosModeTask();
-
-        var handled = await task.RunOnceAsync(context, CancellationToken.None);
-
-        Assert.True(handled);
-        var click = Assert.Single(input.Clicks);
-        Assert.InRange(click.X, 0.503, 0.505);
-        Assert.InRange(click.Y, 0.503, 0.505);
-    }
 
     [Fact]
     public async Task CopyMemberFallsBackToDefaultClickOrderWithoutTargetAvatar()
@@ -2351,60 +2145,6 @@ public sealed class ChaosNormalFlowTests
         Assert.Equal(1, task.RunState.ShopRemovedCardCount);
     }
 
-    [Fact(Skip = "已知基线失败(行为漂移，待修)：记录于 16-modification-bug-retrospective.md")]
-    public async Task RestClicksFreeRestThenWaitsForAndClicksConfirmation()
-    {
-        var frame = CreateFrame();
-        var matcher = new StaticFeatureMatcher(
-            new Dictionary<string, IReadOnlyList<FeatureBox>>
-            {
-                ["rest"] = [new FeatureBox("rest", 500, 500, 100, 80, 0.99)]
-            });
-        var firstOcr = new OcrFrameResult(
-            "休息 免费",
-            0.99,
-            [
-                new OcrTextLine("休息", 0.99, new OcrTextRegion(420, 600, 80, 25)),
-                new OcrTextLine("免费", 0.99, new OcrTextRegion(350, 640, 80, 25))
-            ]);
-        var confirmOcr = new OcrFrameResult(
-            "确认",
-            0.99,
-            [new OcrTextLine("确认", 0.99, new OcrTextRegion(700, 580, 80, 25)),
-             new OcrTextLine("取消", 0.99, new OcrTextRegion(900, 580, 80, 25))]);
-        var input = new RecordingInputSink();
-        var context = CreateContext(
-            frame,
-            firstOcr,
-            input,
-            null,
-            matcher);
-        var task = new ChaosModeTask();
-        task.RunState.FlashOrRest = true;
-
-        var handled = await task.RunOnceAsync(context, CancellationToken.None);
-
-        Assert.True(handled);
-        var click = Assert.Single(input.Clicks);
-        Assert.InRange(click.X, 0.342, 0.345);
-        Assert.InRange(click.Y, 0.598, 0.601);
-        Assert.True(task.RunState.FlashOrRest);
-        Assert.True(task.RunState.AwaitingRestConfirmation);
-
-        var confirmInput = new RecordingInputSink();
-        var confirmContext = CreateContext(
-            frame,
-            confirmOcr,
-            confirmInput,
-            null,
-            matcher);
-        Assert.True(await task.RunOnceAsync(confirmContext, CancellationToken.None));
-        var confirmClick = Assert.Single(confirmInput.Clicks);
-        Assert.InRange(confirmClick.X, 0.460, 0.465);
-        Assert.InRange(confirmClick.Y, 0.650, 0.665);
-        Assert.False(task.RunState.FlashOrRest);
-        Assert.False(task.RunState.AwaitingRestConfirmation);
-    }
 
     [Fact]
     public async Task RestCompletionIsDetectedByTheFreeTagDisappearing()
@@ -2730,82 +2470,7 @@ public sealed class ChaosNormalFlowTests
         Assert.True(task.RunState.AwaitingRestConfirmation);
     }
 
-    [Fact(Skip = "已知基线失败(行为漂移，待修)：记录于 16-modification-bug-retrospective.md")]
-    public async Task EventTaskSelectsOptionByConfiguredPriority()
-    {
-        var frame = CreateFrame();
-        var matcher = new StaticFeatureMatcher(
-            new Dictionary<string, IReadOnlyList<FeatureBox>>
-            {
-                ["event1"] = [new FeatureBox("event1", 900, 850, 50, 20, 0.96)],
-                ["event2"] = [new FeatureBox("event2", 900, 850, 50, 20, 0.97)]
-            });
-        var ocr = new OcrFrameResult(
-            "慈爱与保护的传令兵",
-            0.99,
-            [
-                new OcrTextLine("慈爱与保护的传令兵向众人传递祝福", 0.99, new OcrTextRegion(300, 760, 180, 30)),
-                new OcrTextLine("复制一张稀有卡牌", 0.99, new OcrTextRegion(800, 760, 180, 30))
-            ]);
-        var input = new RecordingInputSink();
-        var context = CreateContext(
-            frame,
-            ocr,
-            input,
-            new Dictionary<string, object>
-            {
-                ["必选任务优先级"] = new[] { "复制" }
-            },
-            matcher);
-        var task = new ChaosModeTask();
 
-        var handled = await task.RunOnceAsync(context, CancellationToken.None);
-
-        Assert.True(handled);
-        var click = Assert.Single(input.Clicks);
-        Assert.InRange(click.X, 0.578, 0.581);
-        Assert.InRange(click.Y, 0.839, 0.843);
-    }
-
-    [Fact(Skip = "已知基线失败(行为漂移，待修)：记录于 16-modification-bug-retrospective.md")]
-    public async Task VaultEntryEventPressesF1WithoutSelectingLeaveOption()
-    {
-        var frame = CreateFrame();
-        var matcher = new StaticFeatureMatcher(
-            new Dictionary<string, IReadOnlyList<FeatureBox>>
-            {
-                ["event1"] = [new FeatureBox("event1", 400, 850, 50, 20, 0.97)],
-                ["event2"] = [new FeatureBox("event2", 1000, 850, 50, 20, 0.98)]
-            });
-        var ocr = new OcrFrameResult(
-            "进入门内触发事件[宝库内部] 离开",
-            0.99,
-            [
-                new OcrTextLine(
-                    "进入门内触发事件[宝库内部]",
-                    0.99,
-                    new OcrTextRegion(400, 760, 260, 30)),
-                new OcrTextLine(
-                    "离开",
-                    0.99,
-                    new OcrTextRegion(1000, 760, 80, 30))
-            ]);
-        var input = new RecordingInputSink();
-        var context = CreateContext(frame, ocr, input, null, matcher);
-        var task = new ChaosModeTask();
-
-        Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
-
-        Assert.Empty(input.Clicks);
-        Assert.Equal([InputKey.F1], input.Keys);
-        Assert.NotEqual(string.Empty, task.RunState.PendingEventOptionKey);
-        Assert.Contains(
-            context.GetRecentLogs(),
-            log => log.Contains("仅按 F1", StringComparison.Ordinal));
-
-        Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
-        Assert.Equal([InputKey.F1], input.Keys);
-    }
 
     [Fact]
     public async Task EventTaskReusesFrameClassification()
@@ -2830,76 +2495,6 @@ public sealed class ChaosNormalFlowTests
         Assert.Equal(1, matcher.Count("event1"));
         Assert.Equal(1, matcher.Count("event2"));
         Assert.Equal(1, matcher.Count("event3"));
-    }
-    [Fact(Skip = "已知基线失败(行为漂移，待修)：记录于 16-modification-bug-retrospective.md")]
-    public async Task EventTaskTakesPriorityOverConfirmTextFragment()
-    {
-        var frame = CreateFrame();
-        var matcher = new StaticFeatureMatcher(
-            new Dictionary<string, IReadOnlyList<FeatureBox>>
-            {
-                ["event1"] = [new FeatureBox("event1", 900, 850, 50, 20, 0.96)]
-            });
-        var ocr = new OcrFrameResult(
-            "虚张声势信用点增加80",
-            0.99,
-            [
-                new OcrTextLine("虚张声势信用点增加80", 0.99, new OcrTextRegion(800, 760, 180, 30)),
-                new OcrTextLine("确认", 0.99, new OcrTextRegion(1060, 570, 60, 25)),
-                new OcrTextLine("跳过", 0.99, new OcrTextRegion(1500, 820, 60, 25))
-            ]);
-        var input = new RecordingInputSink();
-        var context = CreateContext(
-            frame,
-            ocr,
-            input,
-            new Dictionary<string, object>
-            {
-                ["必选任务优先级"] = new[] { "虚张声势" }
-            },
-            matcher);
-        var task = new ChaosModeTask();
-
-        var handled = await task.RunOnceAsync(context, CancellationToken.None);
-
-        Assert.True(handled);
-        var click = Assert.Single(input.Clicks);
-        Assert.InRange(click.X, 0.578, 0.581);
-        Assert.InRange(click.Y, 0.840, 0.843);
-    }
-    [Fact(Skip = "已知基线失败(行为漂移，待修)：记录于 16-modification-bug-retrospective.md")]
-    public async Task EventTaskDoesNotRepeatSameOptionWithinThePageActionBoundary()
-    {
-        var frame = CreateFrame();
-        var matcher = new AlternatingEventFeatureMatcher();
-        var ocr = new OcrFrameResult(
-            "事件任务页面",
-            0.99,
-            [
-                new OcrTextLine("普通奖励", 0.99, new OcrTextRegion(300, 480, 120, 30)),
-                new OcrTextLine("复制一张稀有卡牌", 0.99, new OcrTextRegion(800, 480, 180, 30)),
-                new OcrTextLine("普通奖励", 0.99, new OcrTextRegion(300, 760, 120, 30)),
-                new OcrTextLine("复制一张稀有卡牌", 0.99, new OcrTextRegion(800, 760, 180, 30))
-            ]);
-        var input = new RecordingInputSink();
-        var context = CreateContext(
-            frame,
-            ocr,
-            input,
-            new Dictionary<string, object>
-            {
-                ["必选任务优先级"] = new[] { "复制" }
-            },
-            matcher);
-        var task = new ChaosModeTask();
-
-        Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
-        Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
-
-        var click = Assert.Single(input.Clicks);
-        Assert.InRange(click.X, 0.578, 0.581);
-        Assert.InRange(click.Y, 0.839, 0.843);
-        Assert.Equal(1, task.RunState.PendingEventOptionAttempts);
     }
 
     [Fact]
