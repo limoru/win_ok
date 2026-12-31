@@ -1268,3 +1268,24 @@ private static bool IsCopyCardFrameFresh(ChaosModePage page)
   （`ChaosEquipmentLogic.RequirePriorityMatch`）。这一位的优先级留空（= 不限装备名）、开关关闭、购买页、刷装备刻印模式、
   认不出刷存档主战员时都照旧。测试 `LiveRun1152UnlistedEquipmentIsNotGivenToTheTargetEvenIntoAnEmptySlot`。
 - **11:59 获取装备的事件选了「复制」**：不是 bug（命中「必选任务优先级 = 复制」），未改。
+
+## 记录 · 2026-12-31 19:20 事件「诡异的锅」卡住：treasure3 模板误命中事件插画 → 一直点锅，选不到选项
+
+- 19:20:12.971 进入第1层第7节点（事件）；19:20:14.922 `事件任务页面: 识别到3个事件选项`：
+  1. 「掀翻锅灶最大生命值增加10%，己方压力减少3」
+  2. 「尝一口随机主战员触发1次闪光」
+  3. 「循着黑色痕迹前行获得装备[不灭的余烬]，最大生命值减少10%」
+- 19:20:15.115 日志：`检测到事件任务区域中有treasure3特征，相似度=0.7228，优先点击。` → `点击事件treasure3图标，点击 (0.488, 0.368)，帧龄=771ms，画面差异=1.8。`
+- 之后每帧都重新命中同一 treasure3（相似度 0.715~0.723），反复点 (0.488, 0.368/0.369)，页面完全没变（画面差异 1~2）；到 19:21:26 日志停止时：**treasure3 点击 72 次**、`画面卡住，已持续71秒`（19:21:25.831）、`页面动作达到 35/5 次快速重试上限 … 第 31 次自动恢复`；一直没选选项。
+- 19:21:10 抓的当前窗口截图（`tools\frame-bus-stats\game-window.png`）：事件「诡异的锅 / 畸变沃野」，中间是一口大锅（画面里没有任何宝箱/小动物类图标），下方 3 个选项，右下角一个放大镜（check）。`treasure3` 模板是紫色方框+白猫脸图标（`Kes.Tasks/Assets/ChaosFeatures/coco_annotations.json` category id 103，图 `images/py_213.png` bbox 1275,369,74,71）；命中点 (0.488,0.368) 落在锅里/锅沿画面上 = **模板误命中**。
+- 代码：`HandleEventTaskAsync`（`ChaosModeTask.Event.cs:241` 起）在选项选择之前：`var treasure = FindEventTreasureFeature(page); if (treasure is not null) { 日志「检测到事件任务区域中有…特征，优先点击」→ ClickFeatureAsync(...) }`。`FindEventTreasureFeature`（`Event.cs:473`）在 region (0.084,0.121)~(0.991,0.762) 找 `treasure / treasure2 / treasure3 / memoryshards / data_of_light / eyes`，阈值 `EventTreasureThreshold = 0.7`，按 (Y,X) 取第一个。这次 treasure3 = 0.7228 > 0.7 → 命中并点击。
+- 点击不改变页面 → 动作边界重试 5 次后「自动恢复」清暂存重识别 → 又命中同一 treasure3 → 无限循环；`stuck-log`（priority 12）在刷「画面卡住，已持续 N 秒」warning，但本页没有 close_page、确认按钮也不是灰的，没东西可做，打断不了。
+- 本该选的选项：第 3 项「…获得装备[不灭的余烬]…」——1号位优先级 = 不灭的余烬，且 W5 的拉黑豁免会忽略它的「最大生命值减少」（拉黑任务里有「最大生命值减少」）。但被 treasure3 分支挡在选项选择之前，永远到不了。
+- 「事件不点放大镜」开关：profile 里没有该键（默认关），本轮没启用。
+
+### 可能改法（本次只记录，未改代码）
+
+1. 提高事件宝箱类图标的匹配阈值（0.7 → 0.8 以上）或加尺寸/形状校验；当前 0.72 就命中真实插画。
+2. 同一特征点过 1~2 次画面不变（或同位置同特征再次命中）就记住并跳过，不再点它，继续走后面的 check / 选项选择。
+3. `stuck-log` 在「事件任务页」也不应做可能无效的点击；让事件处理器在宝箱点击无效后直接选选项。
+4. 本页有放大镜（check）图标，事件「不点放大镜」若开启也会跳过它 → 更应修好 treasure 误命中，否则只是少点一次放大镜，仍会卡在 treasure3。
