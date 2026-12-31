@@ -47,4 +47,5 @@
     <None Update="TestAssets\W6\close-page-task-complete.png" CopyToOutputDirectory="PreserveNewest" />
 
   </ItemGroup>
+  <Import Project="..\Automation.Vision.Onnx\OpenVinoNative.targets" />
 </Project>

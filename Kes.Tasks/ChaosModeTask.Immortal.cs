@@ -62,8 +62,10 @@ public sealed partial class ChaosModeTask
         Route("dispatch-support", 18, IsDispatchSupportPage, HandleDispatchSupportAsync,
                 useActionBoundary: false),
         Route("flash-again-confirm", 19, IsFlashAgainConfirmDialog, HandleFlashAgainConfirmAsync),
+        // 实机 2026-12-29 22:34 / 23:08：刚点了德朗商店入口、商店页还没出来的那一帧不能点「派遣支援」
+        // （和 leave / close-button 一样受商店入口过渡守卫），否则商店入口被打断、白等 10 秒。
         Route("camp-dispatch-support", 118,
-                page => FindCampDispatchSupportEntry(page) is not null,
+                page => !IsShopEntryTransitionPending(page) && FindCampDispatchSupportEntry(page) is not null,
                 HandleCampDispatchSupportEntryAsync)
     ];
 
@@ -331,15 +333,28 @@ public sealed partial class ChaosModeTask
     /// </summary>
     private static bool IsBattleEndKeepMaterialPage(ChaosModePage page)
         => FindBattleEndKeepMaterialButton(page) is not null
-           && HasBattleEndTitle(page)
+           && (HasBattleEndTitle(page) || HasBattleEndLootList(page))
            && !IsKeepMaterialEventPage(page);
+
+    /// <summary>右侧战利品列表一栏（「卡牌复制」(0.890, 0.207)、「装备」、「生命之露」(0.878, 0.438)）。</summary>
+    private static readonly RelativeRegion BattleEndLootListRegion = new(0.80, 0.15, 1.0, 0.60);
+
+    private static readonly string[] BattleEndLootWords = ["复制", "複製", "装备", "裝備", "生命之", "材料"];
+
+    /// <summary>
+    /// 实机 2026-12-29 23:13：最终 Boss 的这一页 OCR 漏了左侧「战斗结束」（7 行里只有「保留材料」和右侧「朱牌复制」），
+    /// 路由不命中、空转 52 秒。左侧标题没认出时，右侧战利品列表里有战利品文字也算（「卡牌复制」常被认成「朱牌复制」）。
+    /// </summary>
+    private static bool HasBattleEndLootList(ChaosModePage page)
+        => FindOcrBoxes(page, BattleEndLootListRegion)
+            .Any(line => BattleEndLootWords.Any(word => line.Text.Contains(word, StringComparison.Ordinal)));
 
     private static async ValueTask<bool> HandleBattleEndKeepMaterialAsync(
         ChaosModePage page,
         CancellationToken cancellationToken)
     {
         var button = FindBattleEndKeepMaterialButton(page);
-        if (button is null || !HasBattleEndTitle(page))
+        if (button is null || !(HasBattleEndTitle(page) || HasBattleEndLootList(page)))
         {
             return false;
         }

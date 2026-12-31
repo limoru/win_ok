@@ -13,6 +13,8 @@
     <PackageReference Include="MahApps.Metro.IconPacks.Lucide" Version="6.2.1" />
   </ItemGroup>
 
+  <!-- OpenVINO 插件只留 win-x64 的 CPU 文件（GPU / NPU / Linux 约 250 MB 不复制）。 -->
+  <Import Project="..\Automation.Vision.Onnx\OpenVinoNative.targets" />
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net9.0-windows10.0.19041.0</TargetFramework>

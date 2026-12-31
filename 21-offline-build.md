@@ -42,7 +42,7 @@ dotnet build AutomationPlatform.slnx --no-restore -v q --nologo
 
 ## 离线是怎么保证的
 
-- `offline-nuget/`：33 个 `.nupkg`，共约 **240 MB** —— 由 `dotnet restore --packages <空目录>` 收集，
+- `offline-nuget/`：34 个 `.nupkg`，共约 **360 MB**（第 34 个是可选的 `intel.ml.onnxruntime.ep.openvino.1.9.0.nupkg`，123 MB，「OCR 推理后端 = OpenVINO」用；不在时照常编译，OCR 用 CPU） —— 由 `dotnet restore --packages <空目录>` 收集，
   只包含本解决方案真正用到的包（含传递依赖）。
 - 根目录 `NuGet.Config`：
 

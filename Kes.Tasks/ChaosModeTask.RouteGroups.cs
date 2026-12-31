@@ -23,6 +23,10 @@ public sealed partial class ChaosModeTask
         // Confirmed in game: 商店购买装备 → 分配页面 → 点击购买.
         new("点击查看", ["card-assign", "equipment"]),
 
+        // 实机 2026-12-29 23:08 / 23:13：复制主战员确认后先闪过一个「获得奖励」过渡页，再自动进复制选卡页。
+        // 23:13 obtain-reward 在过渡页上点了两次「领取」，复制选卡页被跳过；这几帧只等复制选卡页。
+        new("复制主战员确认", ["copy-card-choice", "copy-member"], FrameLimit: 5),
+
         // 安装装备确认之后只会回到上一层或进入下一流程，不会再出现另一个装备选择页。
         new(
             "安装装备确认",

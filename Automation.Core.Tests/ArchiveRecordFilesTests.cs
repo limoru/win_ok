@@ -61,6 +61,10 @@ public sealed class ArchiveRecordFilesTests : IDisposable
         Assert.Equal($"archive-{at.ToLocalTime():yyyyMMdd-HHmmss-fff}-WIN-01-1-20261228231047690.png", name);
         // RunId 里不能进文件名的字符换成「-」。
         Assert.Equal("archive-20261228-000000-000-a-b.png", ArchiveScreenshotStore.GetFileName(new DateTime(2026, 12, 28), "a/b"));
+        // 「没找到配置的卡」现场截图带标记，仍是 archive-*.png（30 天清理照样删）。
+        Assert.Equal(
+            $"archive-{at.ToLocalTime():yyyyMMdd-HHmmss-fff}-card-miss-WIN-01-1.png",
+            ArchiveScreenshotStore.GetFileName(at, "WIN-01-1", "card-miss"));
     }
 
     [Fact]

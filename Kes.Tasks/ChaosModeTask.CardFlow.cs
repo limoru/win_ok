@@ -548,6 +548,7 @@ public sealed partial class ChaosModeTask
                 continue;
             }
 
+            SaveCardMissScreenshot(page, label);
             await ClickTextAsync(page, button, $"{label}: 未找到足够卡牌，点击「{buttonName}」", cancellationToken)
                 .ConfigureAwait(false);
             state.CardSelectionInputVersion++;

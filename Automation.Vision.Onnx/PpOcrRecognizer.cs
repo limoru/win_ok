@@ -66,14 +66,7 @@ public sealed class PpOcrRecognizer : IDisposable
     {
         try
         {
-            var options = new SessionOptions
-            {
-                GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
-                IntraOpNumThreads = OcrRuntimeOptions.Threads,
-                InterOpNumThreads = 1
-            };
-
-            var session = new InferenceSession(paths.RecognitionModelPath, options);
+            var session = OcrExecutionProvider.CreateSession(paths.RecognitionModelPath);
             var inputName = session.InputMetadata.Keys.First();
             var dictionary = File.ReadAllLines(paths.CharacterDictionaryPath, Encoding.UTF8);
             var characters = new string[dictionary.Length + 2];

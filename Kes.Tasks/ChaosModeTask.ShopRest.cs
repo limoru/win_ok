@@ -1035,7 +1035,8 @@ public sealed partial class ChaosModeTask
             // 免费刷新会弹一个中心确认框：先登记"下一个动作会出中心确认"，
             // 下一帧就只探测中心区域，不用全图 OCR（省 300~600ms/帧）。
             page.ExpectCenterConfirmationAfterAction("德朗商店免费刷新");
-            await ClickTextAsync(page, freeRefresh, message, cancellationToken)
+            // 实机 2026-12-29：商店货架有动画，「免费」刷新被拦 5 次、4 次 8 秒内重点成功。
+            await ClickTextAsync(page, freeRefresh, message, cancellationToken, animatedPage: true)
                 .ConfigureAwait(false);
             // utils.py:5801 _clear_shop_engraving_rejected：货架刷新后清空刻印拒绝记录。
             page.State.ClearShopEngravingRejected();
@@ -1211,11 +1212,13 @@ public sealed partial class ChaosModeTask
             page.State.SnowMeditationTargetFrameSequence = page.FrameSequence;
             page.ExpectCenterConfirmationAfterAction("冥想");
             page.State.AwaitingMeditationConfirmFrameSequence = page.FrameSequence;
+            // 实机 2026-12-29 22:34：冥想按钮和休息图标一样会闪（落点差异 73 / 41），同样豁免画面变化校验。
             await ClickPointAsync(
                     page,
                     new RelativePoint(center.X, center.Y),
                     "点击冥想",
-                    cancellationToken)
+                    cancellationToken,
+                    animatedPage: true)
                 .ConfigureAwait(false);
             page.State.AwaitingRestConfirmation = true;
             page.State.RestConfirmationStartedAt = DateTimeOffset.Now;
@@ -1247,6 +1250,13 @@ public sealed partial class ChaosModeTask
             page.Context.LogInfo("检测到德朗商店，且 node_status['shop']=True，进入商店", "activity");
             await ClickTextAsync(page, shopBox, "检测到德朗商店入口，进入商店", cancellationToken)
                 .ConfigureAwait(false);
+            // 实机 2026-12-29 22:34：点击被点击前校验拦下时并没有进商店，不能留着「等待商店页」状态白等 10 秒。
+            // （状态要在点击前置上：点击发出后紧接的过渡帧就要靠它挡住离开 / 派遣支援。）
+            if (page.State.LastClickBlocked)
+            {
+                page.State.CompleteShopEntryTransition();
+            }
+
             return true;
         }
 
@@ -1775,6 +1785,7 @@ public sealed partial class ChaosModeTask
                 "warning");
             page.State.CopyCardClickedAt = default;
             page.State.CopyCardFallbackPoint = null;
+            SaveCardMissScreenshot(page, "复制卡牌选择");
             await ClickTextAsync(page, skip, "复制卡牌未命中目标，点击跳过", cancellationToken)
                 .ConfigureAwait(false);
             return true;

@@ -1579,6 +1579,10 @@ public sealed class ChaosNormalFlowTests
         Assert.Contains(
             context.GetRecentLogs(),
             log => log.Contains("模板定位的橙色按钮", StringComparison.Ordinal));
+        // 实机 2026-12-29 23:13：确认后几帧只等复制选卡页，过渡的「获得奖励」页不能被 obtain-reward 点掉。
+        Assert.Equal("复制主战员确认", task.RunState.RouteGroupKeyword);
+        Assert.Contains("copy-card-choice", task.RunState.RouteGroupAllowedRoutes);
+        Assert.DoesNotContain("obtain-reward", task.RunState.RouteGroupAllowedRoutes);
     }
 
     [Fact]

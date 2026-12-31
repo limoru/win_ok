@@ -1486,6 +1486,34 @@
 
                                         <Border Height="12" />
 
+                                        <HeaderedContentControl Header="OCR 推理后端"
+                                                                Style="{StaticResource CardControl}">
+                                            <Border Style="{StaticResource SettingRowBorder}" BorderThickness="0">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Margin="0,0,12,0">
+                                                        <TextBlock Text="用 OpenVINO 推理（重启生效）" Style="{StaticResource BodyText}" />
+                                                        <TextBlock Text="Intel 的推理库，跑在 CPU 上，AMD 的 CPU 也能用。i5-12500T 实测整帧 OCR 快约 30%、CPU 占用约减半，识别结果与关闭时相同。加载失败时自动改用 CPU。"
+                                                                   Style="{StaticResource SecondaryText}"
+                                                                   TextWrapping="Wrap"
+                                                                   Margin="0,3,0,0" />
+                                                        <TextBlock Text="{Binding OcrBackendStatusText}"
+                                                                   Style="{StaticResource CaptionText}"
+                                                                   TextWrapping="Wrap"
+                                                                   Margin="0,4,0,0" />
+                                                    </StackPanel>
+                                                    <ToggleButton Grid.Column="1"
+                                                                  IsChecked="{Binding IsOpenVinoOcrEnabled, Mode=TwoWay}"
+                                                                  Style="{StaticResource SwitchToggle}"
+                                                                  VerticalAlignment="Center"
+                                                                  AutomationProperties.AutomationId="DeveloperOpenVinoOcrToggle" />
+                                                </Grid>
+                                            </Border>
+                                        </HeaderedContentControl>
+                                        <Border Height="12" />
                                         <HeaderedContentControl Header="分支预测数据采集"
                                                                 Style="{StaticResource CardControl}">
                                             <StackPanel>

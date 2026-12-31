@@ -73,6 +73,27 @@ public sealed class ChaosShopRestLiveRunTests
         Assert.Equal(shopEntryPending ? 0 : 1, result.Input.Clicks.Count);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LiveRun2308CampDispatchSupportWaitsForThePendingShopEntry(bool shopEntryPending)
+    {
+        // 实机 2026-12-29 23:08:23：点商店入口后的下一帧 rest 谓词没命中，camp-dispatch-support 点了「派遣支援」。
+        var task = new ChaosModeTask();
+        if (shopEntryPending)
+        {
+            task.RunState.BeginShopEntryTransition(DateTimeOffset.Now);
+        }
+
+        var lines = TransitionFrame()
+            .Where(line => line.Text != "离开")
+            .Append(LineAt("派遣支援", 0.923, 0.927, 110, 40))
+            .ToArray();
+        var result = await RunAsync(task, lines, [], Config());
+
+        Assert.Equal(shopEntryPending ? 0 : 1, result.Input.Clicks.Count);
+    }
+
     // ---------------------------------------------------------------- 2. 休息页没事可做直接点离开
 
     [Fact]

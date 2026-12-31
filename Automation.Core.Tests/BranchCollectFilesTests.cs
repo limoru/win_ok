@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text;
 using Automation.Core.Diagnostics;
+using Automation.Vision.Onnx;
 using Kes.Tasks.Configuration;
 using Xunit;
 
@@ -215,6 +216,14 @@ public sealed class BranchCollectFilesTests : IDisposable
         File.WriteAllText(path, "{}", Utf8NoBom);
         reloaded.Load();
         Assert.True(reloaded.Current.CollectBranchPredictionData);
+        Assert.Equal(OcrBackends.Cpu, reloaded.Current.OcrBackend);
+
+        // 「OCR 推理后端」存取；认不出的值按 CPU。
+        reloaded.Save(reloaded.Current with { OcrBackend = OcrBackends.OpenVino });
+        reloaded.Load();
+        Assert.Equal(OcrBackends.OpenVino, OcrBackends.Normalize(reloaded.Current.OcrBackend));
+        Assert.Equal(OcrBackends.Cpu, OcrBackends.Normalize("directml"));
+        Assert.Equal(OcrBackends.OpenVino, OcrBackends.Normalize(" OpenVINO "));
 
         // 文件坏了：保留默认值并记下错误。
         File.WriteAllText(path, "{not json", Utf8NoBom);

@@ -137,11 +137,13 @@ public sealed partial class ChaosModeTask
         page.Context.LogInfo(
             $"检测到特殊闪光「{special.FeatureName}」（置信度 {special.Confidence:P2}），点击",
             "activity");
+        // 实机 2026-12-29：休息页的特殊闪光图标会闪，被拦 8 次、8 秒内全部重点成功，按动画页面处理。
         await ClickPointAsync(
                 page,
                 new RelativePoint(center.X, center.Y),
                 "休息页面：点击特殊闪光",
-                cancellationToken)
+                cancellationToken,
+                animatedPage: true)
             .ConfigureAwait(false);
         return true;
     }

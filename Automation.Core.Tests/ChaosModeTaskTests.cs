@@ -1300,6 +1300,33 @@ public sealed class ChaosModeTaskTests
         Assert.Equal(1, task.RunState.SuccessRounds);
     }
     [Fact]
+    public async Task ExpeditionResultIsNotRecountedAfterARepairOnTheSamePage()
+    {
+        // 实机 2026-12-29 22:38：同一张结果页等满 repair 后又被处理一次，3 局显示 4/4。
+        var frame = CreateFrame();
+        var lines = new List<OcrTextLine>
+        {
+            new("探险结果", 0.99, new OcrTextRegion(940, 90, 120, 40)),
+            new("完成", 0.99, new OcrTextRegion(1440, 90, 90, 40))
+        };
+        var result = new OcrFrameResult("探险结果完成", 0.99, lines);
+        var context = CreateContext(frame, result, new RecordingInputSink());
+        var task = new ChaosModeTask();
+
+        for (var round = 0; round < 8; round++)
+        {
+            await task.RunOnceAsync(context, CancellationToken.None);
+        }
+
+        Assert.Equal(1, task.RunState.TotalRounds);
+        Assert.Equal(1, task.RunState.SuccessRounds);
+
+        // 下一局的结果页（一分钟以后）照常计数。
+        task.RunState.ExpeditionResultCountedAt = DateTimeOffset.Now - TimeSpan.FromMinutes(5);
+        await task.RunOnceAsync(context, CancellationToken.None);
+        Assert.Equal(2, task.RunState.TotalRounds);
+    }
+    [Fact]
     public async Task ExpeditionResultCountsFailureWhenEscaped()
     {
         var frame = CreateFrame();

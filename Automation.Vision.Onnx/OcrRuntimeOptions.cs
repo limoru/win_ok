@@ -40,7 +40,7 @@ internal static class OcrRuntimeOptions
     public static int DetectSideLength { get; } = ReadInt("KES_OCR_DET_SIDE", 960, 320, 1920);
 
     public static string Describe()
-        => $"threads={Threads} batch={(BatchingEnabled ? BatchSize : 0)} detSide={DetectSideLength} ep=cpu";
+        => $"threads={Threads} batch={(BatchingEnabled ? BatchSize : 0)} detSide={DetectSideLength} ep={OcrExecutionProvider.Status}";
 
     private static int ReadInt(string name, int fallback, int min, int max)
     {

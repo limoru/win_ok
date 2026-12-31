@@ -27,14 +27,7 @@ internal sealed class PpOcrDetector : IDisposable
 
     public PpOcrDetector(string modelPath)
     {
-        var options = new SessionOptions
-        {
-            GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
-            IntraOpNumThreads = OcrRuntimeOptions.Threads,
-            InterOpNumThreads = 1
-        };
-
-        _session = new InferenceSession(modelPath, options);
+        _session = OcrExecutionProvider.CreateSession(modelPath);
         _inputName = _session.InputMetadata.Keys.First();
     }
 

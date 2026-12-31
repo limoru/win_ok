@@ -24,6 +24,8 @@ public sealed class ChaosEventOptionLiveRunTests
     // 实机 23:28 的三个选项（「帶走」是繁体字形，OCR 原样）。
     private const string SearchNest = "翻找巢穴己方压力减少6，信用点增加80";
     private const string TakeOrb = "帶走球体获得装备[森林回声]，己方压力增加5";
+    // 简中服的 OCR 结果会把 GB2312 以外的繁体字形换回简体（ChaosOcrGlyphs），日志里是「带走」。
+    private static readonly string TakeOrbAsRead = ChaosOcrGlyphs.ToSimplified(TakeOrb);
     private const string BreakOrb = "打碎球体赋予1张随机卡牌瑟克洛斯闪光，强制获得咒术卡牌[污染征兆]";
 
     // 实机 00:07 的三个选项。
@@ -145,7 +147,7 @@ public sealed class ChaosEventOptionLiveRunTests
         AssertOptionClicked(result.Input, MiddleX);
         Assert.Contains(result.Logs, log => log.Contains("过滤前3个，过滤后2个", StringComparison.Ordinal));
         Assert.Contains(result.Logs, log => log.Contains($"已拉黑: 描述: {SearchNest}", StringComparison.Ordinal));
-        Assert.Contains(result.Logs, log => log.Contains($"无视拉黑（刷取需要：装备「森林回声」）: 描述: {TakeOrb}", StringComparison.Ordinal));
+        Assert.Contains(result.Logs, log => log.Contains($"无视拉黑（刷取需要：装备「森林回声」）: 描述: {TakeOrbAsRead}", StringComparison.Ordinal));
         Assert.Contains(result.Logs, log => log.Contains("其中1个获得的东西是刷取需要的，无视拉黑", StringComparison.Ordinal));
         Assert.Contains(result.Logs, log => log.Contains("优先选择「森林回声」", StringComparison.Ordinal));
     }
@@ -164,7 +166,7 @@ public sealed class ChaosEventOptionLiveRunTests
 
         AssertOptionClicked(result.Input, RightX);
         Assert.Contains(result.Logs, log => log.Contains("过滤前3个，过滤后1个", StringComparison.Ordinal));
-        Assert.Contains(result.Logs, log => log.Contains($"已拉黑: 描述: {TakeOrb}", StringComparison.Ordinal));
+        Assert.Contains(result.Logs, log => log.Contains($"已拉黑: 描述: {TakeOrbAsRead}", StringComparison.Ordinal));
         Assert.DoesNotContain(result.Logs, log => log.Contains("无视拉黑", StringComparison.Ordinal));
     }
 

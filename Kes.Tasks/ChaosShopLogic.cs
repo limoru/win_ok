@@ -344,9 +344,13 @@ public static class ChaosShopLogic
         }
 
         return cardPriority.FirstOrDefault(
-            name => !string.IsNullOrWhiteSpace(name)
-                    && (candidate.Contains(name, StringComparison.Ordinal)
-                        || name.Contains(candidate, StringComparison.Ordinal)));
+                   name => !string.IsNullOrWhiteSpace(name)
+                           && (candidate.Contains(name, StringComparison.Ordinal)
+                               || name.Contains(candidate, StringComparison.Ordinal)))
+               // 卡名容错：精确都没命中时，4 字以上的配置名允许 OCR 错一个字（见 ContainsWithOneSubstitution）。
+               ?? cardPriority.FirstOrDefault(
+                   name => !string.IsNullOrWhiteSpace(name)
+                           && IsFuzzyNameMatch(candidate, name.Trim()));
     }
 
     public static bool IsNeutralLimitReached(int neutralCardCount)
@@ -466,6 +470,59 @@ public static class ChaosShopLogic
             }
 
             if (cardName.Contains(token, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        // 卡名容错（用户 2026-12-30 同意）：OCR 把一个字认错时（「卡牌复制」→「朱牌复制」这类），
+        // 4 个字以上的配置词允许正好一个字不同（只算替换，不算增删，避免「缕光芒」/「一缕光芒」这类互相包含的卡混淆）。
+        foreach (var token in target.Split(TokenSeparators, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (IsFuzzyNameMatch(cardName, token))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 卡名容错：错一个字算命中，但 OCR 读到的如果正好是另一个只差一个字的真实卡名 / 装备名
+    /// （黑云剑一式 对 黑云剑三式，见 <see cref="ChaosKnownNames"/>），那是另一张卡，不算。
+    /// </summary>
+    internal static bool IsFuzzyNameMatch(string text, string token)
+        => ContainsWithOneSubstitution(text, token)
+           && !ChaosKnownNames.ContainsConfusableName(text, token);
+
+    /// <summary>容错匹配的最短配置词长度：短于这个长度的卡名错一个字就可能是另一张卡。</summary>
+    internal const int FuzzyNameMinimumLength = 4;
+
+    /// <summary>
+    /// <paramref name="text"/> 里有一段和 <paramref name="token"/> 等长、正好一个字不同的连续文字
+    /// （token 至少 <see cref="FuzzyNameMinimumLength"/> 个字；完全相同不算，交给精确匹配）。
+    /// </summary>
+    internal static bool ContainsWithOneSubstitution(string text, string token)
+    {
+        if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(token)
+            || token.Length < FuzzyNameMinimumLength || text.Length < token.Length)
+        {
+            return false;
+        }
+
+        for (var start = 0; start + token.Length <= text.Length; start++)
+        {
+            var differences = 0;
+            for (var offset = 0; offset < token.Length && differences <= 1; offset++)
+            {
+                if (text[start + offset] != token[offset])
+                {
+                    differences++;
+                }
+            }
+
+            if (differences == 1)
             {
                 return true;
             }

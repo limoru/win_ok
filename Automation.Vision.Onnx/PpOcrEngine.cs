@@ -24,6 +24,19 @@ public sealed class PpOcrEngine : IDisposable, IOcrProvider, IOcrDiagnosticsProv
 
     public string RuntimeConfiguration => OcrRuntimeOptions.Describe();
 
+    /// <summary>
+    /// 推理后端（<see cref="OcrBackends"/>，应用级设置「OCR 推理后端」）。要在第一次
+    /// <see cref="TryCreateDefault"/> 之前设置；之后改动要重启才生效。
+    /// </summary>
+    public static string PreferredBackend
+    {
+        get => OcrExecutionProvider.Preferred;
+        set => OcrExecutionProvider.Preferred = OcrBackends.Normalize(value);
+    }
+
+    /// <summary>实际用上的后端（OpenVINO 不可用时是 cpu 加原因）。</summary>
+    public static string BackendStatus => OcrExecutionProvider.Status;
+
     public OcrCallStats LastCall => _lastCall;
 
     public static bool TryCreateDefault(out PpOcrEngine? engine, out string status)

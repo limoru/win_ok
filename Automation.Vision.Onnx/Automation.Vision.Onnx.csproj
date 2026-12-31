@@ -1,19 +1,23 @@
 <Project Sdk="Microsoft.NET.Sdk">
-
   <ItemGroup>
     <ProjectReference Include="..\Automation.Core\Automation.Core.csproj" />
   </ItemGroup>
-
   <ItemGroup>
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.31.0" />
     <PackageReference Include="OpenCvSharp4" Version="4.13.0.20260627" />
     <PackageReference Include="OpenCvSharp4.runtime.win" Version="4.13.0.20260627" />
   </ItemGroup>
-
+  <!--
+    「OCR 推理后端 = OpenVINO」用的 ONNX Runtime 插件（只要它的原生 DLL，代码不引用它的托管 API）。
+    离线包不在时照常编译，选 OpenVINO 会自动退回 CPU（见 OcrExecutionProvider）。
+    设备文件的裁剪见 OpenVinoNative.targets（Kes.Gui 导入）。
+  -->
+  <ItemGroup Condition="Exists('$(MSBuildThisFileDirectory)..\offline-nuget\intel.ml.onnxruntime.ep.openvino.1.9.0.nupkg')">
+    <PackageReference Include="Intel.ML.OnnxRuntime.EP.OpenVINO" Version="1.9.0" />
+  </ItemGroup>
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
-
 </Project>

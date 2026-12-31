@@ -1,0 +1,17 @@
+<Project>
+  <!--
+    OpenVINO 插件包自带 GPU / NPU 插件和 Linux 版（约 250 MB）。OCR 只用 OpenVINO 的 CPU 设备，
+    这里在复制到输出目录（和写 deps.json）之前把它们去掉，只留 win-x64 的 CPU 所需文件（约 72 MB）。
+    OpenVINO 枚举设备时缺插件会跳过，不报错。
+  -->
+  <Target Name="KesTrimOpenVinoNative" AfterTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <_KesOpenVinoDrop Include="@(RuntimeTargetsCopyLocalItems)"
+                        Condition="'%(RuntimeTargetsCopyLocalItems.NuGetPackageId)' == 'Intel.ML.OnnxRuntime.EP.OpenVINO'
+                                   and ('%(RuntimeTargetsCopyLocalItems.RuntimeIdentifier)' != 'win-x64'
+                                        or $([System.String]::Copy('%(RuntimeTargetsCopyLocalItems.Filename)').Contains('_gpu_'))
+                                        or $([System.String]::Copy('%(RuntimeTargetsCopyLocalItems.Filename)').Contains('_npu_')))" />
+      <RuntimeTargetsCopyLocalItems Remove="@(_KesOpenVinoDrop)" />
+    </ItemGroup>
+  </Target>
+</Project>

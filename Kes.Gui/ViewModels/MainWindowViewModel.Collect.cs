@@ -93,6 +93,7 @@ public sealed partial class MainWindowViewModel
         ExportCollectDataCommand = new AsyncRelayCommand(ExportCollectDataAsync);
         OpenCollectExportFolderCommand = new RelayCommand(OpenCollectExportFolder, () => HasCollectExport);
         AppPreferences.Load();
+        InitializeOcrBackend();
         _isBranchCollectEnabled = AppPreferences.Current.CollectBranchPredictionData;
         CollectFrames = new BranchCollectFrameStore(
             Path.Combine(GetDiagnosticsDirectory(), BranchCollectFrameStore.DirectoryName))

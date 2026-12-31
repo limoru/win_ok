@@ -53,6 +53,7 @@ public sealed partial class SessionViewModel : ObservableObject, IAsyncDisposabl
     private readonly IFrameSampleArchiveSink? _frameSamples;
     private readonly IArchiveScreenshotSink? _archiveScreenshots;
     private readonly IBranchCollectFrameSink? _collectFrames;
+    private static int _ocrBackendLogged;
     private readonly TaskConfigProfileStore _configProfileStore;
     private readonly SessionSelectionStore? _selectionStore;
     private readonly ITaskModuleCatalog _taskModuleCatalog;
@@ -514,7 +515,7 @@ public sealed partial class SessionViewModel : ObservableObject, IAsyncDisposabl
             new TaskActivityReporter(this, generation),
             new TaskLogSink(this, generation),
             HasSelectedChaosModeTask ? ChaosModeSettings.Snapshot : null,
-            HasSelectedChaosModeTask ? SharedOcrProvider.Value : null,
+            HasSelectedChaosModeTask ? GetSharedOcrProviderAndLogBackend() : null,
             HasSelectedChaosModeTask ? ChaosModeConfigSchema.Instance : null,
             HasSelectedChaosModeTask ? _featureMatcher.Value : null,
             runtimeFeatureTemplates,
@@ -758,6 +759,22 @@ public sealed partial class SessionViewModel : ObservableObject, IAsyncDisposabl
             TaskConfigProfileRuntimeTemplateStore.CreateScope(
                 SelectedChaosModeProfile.Id,
                 targetName));
+    }
+
+    /// <summary>共用 OCR 引擎；第一次建好时在日志里写一次实际用的推理后端（设置「OCR 推理后端」）。</summary>
+    private IOcrProvider? GetSharedOcrProviderAndLogBackend()
+    {
+        var provider = SharedOcrProvider.Value;
+        if (provider is not null && Interlocked.Exchange(ref _ocrBackendLogged, 1) == 0)
+        {
+            var status = PpOcrEngine.BackendStatus;
+            WriteTaskLog(
+                SessionId,
+                $"OCR 推理后端：{status}（设置：{PpOcrEngine.PreferredBackend}）",
+                status.StartsWith("cpu (", StringComparison.Ordinal) ? "warning" : "info");
+        }
+
+        return provider;
     }
 
     private static IOcrProvider? CreateSharedOcrProvider()

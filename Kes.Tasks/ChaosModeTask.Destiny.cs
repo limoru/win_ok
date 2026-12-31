@@ -176,7 +176,8 @@ public sealed partial class ChaosModeTask
                 "activity");
         }
 
-        await ClickPointAsync(page, chosen.ClickPoint, $"选择命运{chosen.Index}", cancellationToken)
+        // 实机 2026-12-29：命运卡有特效，被拦 2 次、8 秒内都重点成功。
+        await ClickPointAsync(page, chosen.ClickPoint, $"选择命运{chosen.Index}", cancellationToken, animatedPage: true)
             .ConfigureAwait(false);
         return true;
     }

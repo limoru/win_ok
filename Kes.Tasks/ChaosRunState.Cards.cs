@@ -37,6 +37,9 @@ public sealed partial class ChaosRunState
     /// </summary>
     public Dictionary<string, string> MemberDeckCards { get; private set; } = new(StringComparer.Ordinal);
 
+    /// <summary>本次运行已存的「没找到配置的卡」现场截图张数（见 ChaosModeTask.CardMiss；新一局不清零）。</summary>
+    public int CardMissScreenshots { get; set; }
+
     /// <summary>Python handle_card_reward 的 attempt（0..2）：等刷新计数显示出来。</summary>
     public int CardRewardRetryAttempt { get; set; }
 

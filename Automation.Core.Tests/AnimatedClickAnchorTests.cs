@@ -166,10 +166,10 @@ public sealed class AnimatedClickAnchorTests
     [Fact]
     public async Task NonAnimatedClicksStillUseTheScreenThreshold()
     {
-        // 「点击屏幕可关闭」页的点击不是动画页面：整屏差异 39 > 35 照旧放弃，即使画面上有「查看原件」也不看锚点。
+        // 「离开」不是动画页面：整屏差异 39 > 35 照旧放弃，即使画面上有「查看原件」也不看锚点。
         IReadOnlyList<OcrTextLine> lines =
         [
-            LineRel("点击屏幕可关闭", 0.501, 0.936, width: 195, height: 36),
+            LineRel("离开", 0.945, 0.918, width: 70, height: 40),
             LineRel("查看原件", 0.890, 0.051)
         ];
         var harness = new Harness(
@@ -180,9 +180,26 @@ public sealed class AnimatedClickAnchorTests
         Assert.True(await harness.RunAsync());
 
         Assert.Empty(harness.Input.Clicks);
-        Assert.True(harness.Logged("[click] verify-changed msg=\"点击屏幕事件\""));
+        Assert.True(harness.Logged("[click] verify-changed msg=\"检测到离开按钮\""));
         Assert.False(harness.Logged("verify-anchor"));
         Assert.False(harness.Logged("verify-animated"));
+    }
+
+    [Fact]
+    public async Task CloseScreenClickIsTreatedAsAnimatedSinceTheLiveRun1229()
+    {
+        // 实机 2026-12-29：「点击屏幕可关闭」页被拦 22 次、8 秒内全部重点成功，按动画页面处理：
+        // 没有锚点规则时用整屏阈值 50，差异 39 放行。
+        IReadOnlyList<OcrTextLine> lines = [LineRel("点击屏幕可关闭", 0.501, 0.936, width: 195, height: 36)];
+        var harness = new Harness(
+            new ScriptedFrames(index => index == 0 ? Page(background: 40, anchor: true) : Page(background: 79, anchor: true)) { Age = TimeSpan.FromMilliseconds(800) },
+            new RegionFeatureMatcher(),
+            Ocr([.. lines]));
+
+        Assert.True(await harness.RunAsync());
+
+        Assert.Single(harness.Input.Clicks);
+        Assert.True(harness.Logged("verify-animated"));
     }
 
     // ---------------------------------------------------------------- helpers

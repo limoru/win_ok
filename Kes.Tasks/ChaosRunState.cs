@@ -33,6 +33,9 @@ public sealed partial class ChaosRunState
     public int PassFinalBossCount { get; set; }
     public int TotalRounds { get; set; }
     public int SuccessRounds { get; set; }
+
+    /// <summary>上一次「探险结果」计数的时间；不随单局/层重置清空（只用来防止同一张结果页重复计数）。</summary>
+    public DateTimeOffset? ExpeditionResultCountedAt { get; set; }
     public int NodeCount { get; set; }
     public bool EnterNewNode { get; set; }
     public bool PendingEventLanding { get; set; }

@@ -47,16 +47,40 @@ public sealed class ChaosBattleEndKeepMaterialTests
         AssertPoint(Assert.Single(result.Input.Clicks), ButtonX, ButtonY);
     }
 
-    [Theory]
-    [InlineData("战斗")]
-    [InlineData("结束")]
-    [InlineData("保留材料")]
-    public async Task BothTheTitleAndTheButtonAreRequired(string removed)
+    [Fact]
+    public async Task TheKeepMaterialButtonIsRequired()
     {
         var traces = new List<string?>();
         var result = await RunAsync(
-            KeepMaterialPage().Where(line => line.Text != removed).ToArray(),
+            KeepMaterialPage().Where(line => line.Text != "保留材料").ToArray(),
             traces: traces);
+
+        Assert.Empty(result.Input.Clicks);
+        Assert.DoesNotContain(traces, routeIds => routeIds == ChaosModeTask.BattleEndKeepMaterialRouteId);
+    }
+
+    [Fact]
+    public async Task LiveRun2313MissedTitleStillClicksWhenTheLootListIsRead()
+    {
+        // 实机 2026-12-29 23:13：OCR 没认出左侧「战斗结束」，只有右侧「朱牌复制」（卡牌复制）和右下「保留材料」。
+        var lines = KeepMaterialPage()
+            .Where(line => line.Text is not ("战斗" or "结束"))
+            .Select(line => line.Text == "卡牌复制" ? line with { Text = "朱牌复制" } : line)
+            .ToArray();
+        var result = await RunAsync(lines);
+
+        AssertPoint(Assert.Single(result.Input.Clicks), ButtonX, ButtonY);
+    }
+
+    [Fact]
+    public async Task WithoutTitleAndLootListTheButtonAloneIsNotEnough()
+    {
+        var traces = new List<string?>();
+        var lines = KeepMaterialPage()
+            .Where(line => line.Text is not ("战斗" or "结束"))
+            .Where(line => line.Text == "保留材料" || line.Region.X < 0.80 * 1600)
+            .ToArray();
+        var result = await RunAsync(lines, traces: traces);
 
         Assert.Empty(result.Input.Clicks);
         Assert.DoesNotContain(traces, routeIds => routeIds == ChaosModeTask.BattleEndKeepMaterialRouteId);

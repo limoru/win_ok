@@ -42,6 +42,7 @@ public sealed partial class ChaosModeTask : ITaskModule
     private const int MaxEquipmentConfirmAttempts = 3;
 
     private static readonly TimeSpan FrameWaitTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan ExpeditionResultRecountWindow = TimeSpan.FromSeconds(60);
     private static readonly RelativeRegion CenterConfirmationProbeRegion =
         new(0.009, 0.168, 0.977, 0.875);
     private static readonly RelativePoint FooterConfirmButtonHotspot =
@@ -697,7 +698,8 @@ public sealed partial class ChaosModeTask : ITaskModule
             return true;
         }
 
-        await ClickTextAsync(page, line, "点击屏幕事件", cancellationToken)
+        // 实机 2026-12-29：「点击屏幕可关闭」页的奖励特效让点击前校验拦了 22 次，8 秒内同一点击全部成功（都是动画）。
+        await ClickTextAsync(page, line, "点击屏幕事件", cancellationToken, animatedPage: true)
             .ConfigureAwait(false);
         return true;
     }
@@ -1290,7 +1292,8 @@ public sealed partial class ChaosModeTask : ITaskModule
             return true;
         }
 
-        await ClickTextAsync(page, line, "检测到继续按钮", cancellationToken)
+        // 实机 2026-12-29：被拦 3 次，8 秒内同一点击全部成功（动画）。
+        await ClickTextAsync(page, line, "检测到继续按钮", cancellationToken, animatedPage: true)
             .ConfigureAwait(false);
         return true;
     }
@@ -1999,6 +2002,18 @@ public sealed partial class ChaosModeTask : ITaskModule
         var state = page.State;
         var onlyFirstLayer = page.Context.GetTaskConfig("只打第一层", false);
 
+        // 实机 2026-12-29 22:38：同一张结果页在 repair 后又被处理一次，计成 2/2（3 局显示 4/4）。
+        // 一局要十几分钟，60 秒内再次看到结果页只可能是同一张，不重复计数。
+        var now = ResolveOperationTimestamp(page);
+        if (state.ExpeditionResultCountedAt is { } countedAt
+            && now - countedAt >= TimeSpan.Zero
+            && now - countedAt < ExpeditionResultRecountWindow)
+        {
+            page.Context.LogDebug("同一张探险结果页已经结算过，不重复计数。");
+            return false;
+        }
+
+        state.ExpeditionResultCountedAt = now;
         state.TotalRounds++;
 
         if (complete is not null && ContainsAny(page, complete, "完成"))
@@ -2084,12 +2099,13 @@ public sealed partial class ChaosModeTask : ITaskModule
         ChaosModePage page,
         OcrTextLine line,
         string message,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool animatedPage = false)
     {
         var point = new RelativePoint(
             (line.Region.X + (line.Region.Width / 2d)) / page.Frame.Width,
             (line.Region.Y + (line.Region.Height / 2d)) / page.Frame.Height).Clamp();
-        await ClickPointAsync(page, point, message, cancellationToken)
+        await ClickPointAsync(page, point, message, cancellationToken, animatedPage: animatedPage)
             .ConfigureAwait(false);
     }
 
@@ -3402,7 +3418,9 @@ public sealed partial class ChaosModeTask : ITaskModule
         public TaskContext Context { get; } = context;
         public BgraFrame Frame { get; } = frame;
         public long FrameSequence { get; private set; } = frameSequence;
-        public OcrFrameResult Recognized { get; } = recognized;
+        // 实机 2026-12-29：简中服的 OCR 偶尔吐出繁体字形（「主廚的御用助手」「劍」「裝備」），和配置里的简体
+        // 卡名比不上 → 选卡页「未找到足够卡牌」、闪光随机选。简中服把 GB2312 以外的繁体字形换回简体（见 ChaosOcrGlyphs）。
+        public OcrFrameResult Recognized { get; } = ChaosOcrGlyphs.NormalizeForGame(context, recognized);
         public ChaosModeFrameClassification Classification => _classification ??= new(this);
         public ActionArbiter ActionArbiter { get; } = actionArbiter;
         public ChaosCommandBus Commands { get; } = commandBus;
@@ -3576,11 +3594,13 @@ public sealed partial class ChaosModeTask : ITaskModule
                 }
             }
 
+            // 实机 2026-12-29：路线图节点会闪（整屏差异 20–24、落点差异 4–23），被拦的点击 8 秒内全部重点成功。
             await ClickPointAsync(
                     page,
                     new RelativePoint(0.815, 0.492),
                     "检测到最终 Boss 节点，点击进入",
-                    cancellationToken)
+                    cancellationToken,
+                    animatedPage: true)
                 .ConfigureAwait(false);
             return true;
         }
@@ -3642,7 +3662,8 @@ public sealed partial class ChaosModeTask : ITaskModule
                 page,
                 new RelativePoint(clickX, clickY),
                 $"选择{chosen.NodeType}节点",
-                cancellationToken)
+                cancellationToken,
+                animatedPage: true)
             .ConfigureAwait(false);
         return true;
     }
@@ -5131,9 +5152,10 @@ public sealed partial class ChaosModeTask : ITaskModule
         var input = factor == 1 ? cropped : ScaleBgra(cropped, factor);
         var result = ocr.Recognize(input);
 
+        var simplify = ChaosOcrGlyphs.IsSimplifiedGame(page.Context);
         return result.Lines
             .Select(line => new OcrTextLine(
-                line.Text,
+                simplify ? ChaosOcrGlyphs.ToSimplified(line.Text) : line.Text,
                 line.Score,
                 new OcrTextRegion(
                     left + (line.Region.X / factor),

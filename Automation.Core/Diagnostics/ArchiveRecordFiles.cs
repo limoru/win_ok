@@ -21,11 +21,15 @@ public static class ArchiveRecordFiles
 }
 
 /// <summary>存档页截图请求：哪个会话、哪次运行、什么时候拍的那一帧。</summary>
+/// <param name="Label">
+/// 文件名里时间后面的标记（如 <c>card-miss</c>：选卡页没找到配置的卡时的现场）；存档页截图不带。
+/// </param>
 public sealed record ArchiveScreenshotRequest(
     string SessionId,
     string RunId,
     DateTimeOffset CapturedAt,
-    BgraFrame Frame);
+    BgraFrame Frame,
+    string? Label = null);
 
 /// <summary>
 /// 存档页截图（每次进入「存储数据收集完成」页面一张）。<see cref="Save"/> 立即返回文件的相对路径
@@ -67,10 +71,11 @@ public sealed class ArchiveScreenshotStore : IArchiveScreenshotSink
     /// <summary>后台写图成功（参数：文件路径）。在线程池线程上触发。</summary>
     public event Action<string>? Saved;
 
-    public static string GetFileName(DateTimeOffset capturedAt, string runId)
+    public static string GetFileName(DateTimeOffset capturedAt, string runId, string? label = null)
         => FilePrefix
            + capturedAt.ToLocalTime().ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture)
            + "-"
+           + (string.IsNullOrWhiteSpace(label) ? string.Empty : SanitizePathPart(label) + "-")
            + SanitizePathPart(runId)
            + ".png";
 
@@ -85,7 +90,7 @@ public sealed class ArchiveScreenshotStore : IArchiveScreenshotSink
         string path;
         lock (_gate)
         {
-            var fileName = GetFileName(request.CapturedAt, request.RunId);
+            var fileName = GetFileName(request.CapturedAt, request.RunId, request.Label);
             path = Path.Combine(Directory, fileName);
             var suffix = 2;
             while (_reserved.Contains(path) || File.Exists(path))

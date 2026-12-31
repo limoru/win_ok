@@ -1127,3 +1127,25 @@ private static bool IsCopyCardFrameFresh(ChaosModePage page)
 - 22:38、22:50、23:01 都成功点击过这个页面（W2 的 `battle-end-keep-material` 391 路由），所以**不是新页面、不是新流程**；这次是这一页的左侧标题 OCR 漏识别 → 一个必须同时满足的条件没成立。
 
 **结论**：这次是两个独立问题——A：复制主战员确认后的过渡「获得奖励」页被 `obtain-reward` 抢点，跳过了复制选卡页（23:08 的「领取」被拦下就正常）；B：最终 Boss「战斗结束/保留材料」页因 OCR 没认出左侧「战斗结束」标题，`battle-end-keep-material` 路由不命中，空转 52 秒直到手动停止。与 23:08 的商店入口过渡/dcd 无关。
+
+## 现状 · 2026-12-30 修复（针对 12-29 22:34 ~ 23:13 的记录）
+
+- **22:34 A「点击冥想」被点击前校验拦两次**：已修复。`ShopRest.cs` 点击冥想也传 `animatedPage: true`（和点击休息一样）。
+- **22:34 B 商店入口点击被拦但「等待商店页」已置位 → 白等 10 秒**：已修复。点击被拦下（`LastClickBlocked`）时立即 `CompleteShopEntryTransition()`；点击发出时照旧在点击前置位，挡住紧接的过渡帧。
+- **22:34 B2 / 23:08 `camp-dispatch-support` 在商店入口过渡帧点了「派遣支援」**：已修复。路由谓词加 `!IsShopEntryTransitionPending(page)`（`ChaosModeTask.Immortal.cs`），测试 `LiveRun2308CampDispatchSupportWaitsForThePendingShopEntry`。
+- **22:38 同一张探险结果页 repair 后重复计数（3 局显示 4/4）**：已修复。`ChaosRunState.ExpeditionResultCountedAt`，60 秒内再看到结果页不再计数，测试 `ExpeditionResultIsNotRecountedAfterARepairOnTheSamePage`。
+- **23:13 A 复制主战员确认后的过渡「获得奖励」页被 obtain-reward 抢点，跳过复制选卡页**：已修复。路由组新规则「复制主战员确认」→ 5 帧内只允许 copy-card-choice / copy-member（`ChaosModeTask.RouteGroups.cs`）。
+- **23:13 B「战斗结束 / 保留材料」页 OCR 漏了左侧「战斗结束」→ 空转 52 秒**：已修复。右下「保留材料」+（左侧标题 **或** 右侧战利品列表里有「复制 / 装备 / 生命之 / 材料」）即可命中（「卡牌复制」常被认成「朱牌复制」），测试 `LiveRun2313MissedTitleStillClicksWhenTheLootListIsRead`。
+- **顺带确认（采集 v2 数据）**：窗口句柄缓存生效——点击输入中位 807 ms → 0 ms，读进程路径 0 次；帧循环里等待占比 62% → 16%，同样时长的决策帧数约 3.9 倍。
+
+## 现状 · 2026-12-30 识别正确率核对（12-28/29 三次实机采集，8218 帧）
+- **卡名近似漏读扫描**（`ok_tmp\review\ocr_nearmiss.py`，词典 554 个卡 / 装备名）：决策时用到的卡名（technical.log 里「」引起来的 349 个）除装备「泰坦型战斗强化」（商店名称少了末字「服」）外全部读对；
+  帧里大量「美味质检协」「涤秽之」「主厨的御用」这类少末字的读数全部出在战斗中（battle-auto-check，手牌叠在一起），不参与选卡。
+- **卡名容错会混淆真名**：已修复。词典里 12 对 4 字以上的真名只差一个字（黑云剑一式 / 三式、黑云奥义：残 / 灭 / 诛、恶木 / 神木枝桠、净化之枪 / 净化之火……），
+  实机还读到过词典外的「循环之刃」「致命射击」（分别和 循环之环、致命一击 差一个字）。OCR 读到的正是另一个真名时容错不再算命中（`ChaosKnownNames`），
+  测试 `ChaosCardNameFuzzyTests.AnotherRealNameOneCharacterAwayIsNotAFuzzyMatch`。
+- **「没找到配置的卡」现场截图**：新增。选卡页点「跳过 / 取消」（闪光 / 复制 / 冥想 / 删卡）和复制卡牌选择跳过时存一张原图
+  `diagnostics\archives\archive-时间-card-miss-运行.png`（每次运行最多 20 张，30 天自动删），用来核对目标卡是不是真的不在画面里。
+- **OCR 推理后端**：新增「开发测试 → OCR 推理后端」开关（默认关 = CPU；开 = OpenVINO，重启生效，加载失败自动用 CPU，会话日志写「OCR 推理后端：…」）。
+  i5-12500T 实测 24 张实机截图：388～459 → 约 265～295 ms/张，CPU 占用 6.4 → 3.5 核，504 行文字完全一致；Intel 核显（openvino-gpu）结果有变且首轮 127 秒，不用。
+  需要 `offline-nuget\intel.ml.onnxruntime.ep.openvino.1.9.0.nupkg`（不在时照常编译，只是开了也是 CPU）；输出目录只留 win-x64 CPU 文件约 73 MB（`OpenVinoNative.targets`）。
