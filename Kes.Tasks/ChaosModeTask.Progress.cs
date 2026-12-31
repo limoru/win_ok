@@ -553,6 +553,15 @@ public sealed partial class ChaosModeTask
             return false;
         }
 
+        // 实机 12-31 11:56：卡在复制主战员页 10 秒后这里随机点，正好点中了刷存档主战员——点中别人就复制错了。
+        // 选主战员的页面不随机点，交给 copy-member 路由。
+        var prompt = FindBoxAtPoint(page, 0.502, 0.932);
+        if (prompt is not null && ContainsAny(page, prompt, "选择要复制卡牌的主战员"))
+        {
+            page.Context.LogDebug("未知页面兜底：复制主战员选择页不随机点击（可能选错主战员）。");
+            return false;
+        }
+
         page.Context.LogInfo("检测到待确认的未知页面，确认按钮不可点击，随机点击页面区域", "activity");
         await ClickPointAsync(
                 page,

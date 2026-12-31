@@ -261,6 +261,19 @@ public sealed class ChaosEventDestinyParityTests
         AssertSingleClick(result.Input, 0.70, 0.50);
     }
 
+    [Fact]
+    public async Task MagnifierIsNotClickedWhenTheSkipSwitchIsOn()
+    {
+        // ⚙「事件不点放大镜」（用户 2026-12-31）：放大镜（check / check2）不点，直接按规则选选项。
+        var result = await new EventScene()
+            .Option(MiddleX, "获得信用点")
+            .Feature("check2", 0.70, 0.50, 0.95)
+            .RunAsync(config: Config(("事件不点放大镜", true)), random: new FixedRandom(0));
+
+        AssertOptionClicked(result.Input, MiddleX);
+        Assert.DoesNotContain(result.Logs, log => log.Contains("check特征", StringComparison.Ordinal));
+    }
+
     // =====================================================================
     // h.handle_event_task.2（2/3）：精密加工记忆、宝箱类图标、偏上的选项（刷初始卡牌、刷空档已删除）
     // =====================================================================

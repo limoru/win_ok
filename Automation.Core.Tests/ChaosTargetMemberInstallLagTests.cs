@@ -36,7 +36,10 @@ public sealed class ChaosTargetMemberInstallLagTests
     {
         ["装备1号位优先级"] = new[] { "蚀化臂铠" },
         ["装备2号位优先级"] = new[] { "拷问工具箱" },
-        ["装备3号位优先级"] = new[] { "异象石碑" }
+        ["装备3号位优先级"] = new[] { "异象石碑" },
+        // 这组测试的候选「厄律西克同的破灭」不在优先级里，按品质装给刷存档主战员（当时的规则）。用户 2026-12-31 起开着
+        // 「不需要的装备分给队友」时不在优先级里的不给刷存档主战员，所以这里关掉开关，只测选人后画面滞后的处理。
+        [ChaosEquipmentLogic.UnneededEquipmentToTeammateKey] = false
     };
 
     [Fact]

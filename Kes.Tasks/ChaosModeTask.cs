@@ -4553,6 +4553,16 @@ public sealed partial class ChaosModeTask : ITaskModule
             else
             {
                 var decision = ChaosEquipmentLogic.DecideInstall(currentName, currentQuality, candidate);
+                // 用户 2026-12-31：开着「不需要的装备分给队友」时只有命中装备N号位优先级的才给刷存档主战员。
+                // 认不出刷存档主战员（targetMemberIndex 为空）时分不了队友，照旧。
+                if (!isPurchasePage && targetMemberIndex is not null && IsUnneededEquipmentToTeammateEnabled(page))
+                {
+                    decision = ChaosEquipmentLogic.RequirePriorityMatch(
+                        decision,
+                        candidate,
+                        ChaosEquipmentLogic.RawPriority(RawEquipmentPriorities(page), slot));
+                }
+
                 shouldInstall = decision.ShouldInstall;
                 installReason = decision.Reason;
             }

@@ -1528,6 +1528,8 @@ public sealed class ChaosNormalFlowTests
             null,
             matcher);
         var task = new ChaosModeTask();
+        // 本页已经点过主战员；没点过时 OCR 判的「确认可用」不算数（LiveRun1215… 测试）。
+        task.RunState.CopyMemberAttemptIndex = 1;
 
         Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
 
@@ -1624,12 +1626,11 @@ public sealed class ChaosNormalFlowTests
 
     [Theory]
     [InlineData(0, true)]
-    [InlineData(2, true)]
-    [InlineData(3, false)]
-    public async Task CopyMemberHotspotConfirmIsLimitedToThreeAttempts(int attemptsSoFar, bool expectHotspot)
+    [InlineData(1, false)]
+    public async Task CopyMemberHotspotConfirmIsLimitedToOneAttempt(int attemptsSoFar, bool expectHotspot)
     {
-        // 头像已认出、点过却没看到选中特征：先按底部固定热点确认，最多 3 次；
-        // 3 次都没反应才重新点一次头像（修复前少了花括号，热点会一直点下去）。
+        // 头像已认出、点过却没看到选中特征：先按底部固定热点确认 1 次；没反应就重新点一次头像
+        // （实机 12-31：原来 3 次 × 4 秒冷却，没选中时白等 12 秒）。
         var frame = CreateFrame();
         var matcher = new StaticFeatureMatcher(
             new Dictionary<string, IReadOnlyList<FeatureBox>>
@@ -1699,6 +1700,8 @@ public sealed class ChaosNormalFlowTests
             null,
             matcher);
         var task = new ChaosModeTask();
+        // 本页已经点过主战员（OCR 判的「确认可用」只在点过之后才算数，见下一个测试）。
+        task.RunState.CopyMemberAttemptIndex = 1;
 
         Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
         Assert.Single(input.Clicks);
@@ -1718,6 +1721,44 @@ public sealed class ChaosNormalFlowTests
             Assert.InRange(click.X, 0.920, 0.922);
             Assert.InRange(click.Y, 0.930, 0.932);
         });
+    }
+
+    [Fact]
+    public async Task LiveRun1215CopyMemberIgnoresAnOcrActiveConfirmBeforeAnyMemberWasClicked()
+    {
+        // 实机 12-31 12:15：刚切进复制主战员页的过渡帧上，OCR + 取色把灰色「确认」判成可用，
+        // 没选人就点了确认，之后 4 秒冷却 + 固定热点 ×3，白等 19 秒。本页没点过主战员时先点主战员。
+        var frame = CreateFrame();
+        var matcher = new StaticFeatureMatcher(
+            new Dictionary<string, IReadOnlyList<FeatureBox>>());
+        var input = new RecordingInputSink();
+        var context = CreateContext(
+            frame,
+            new OcrFrameResult(
+                "选择要复制卡牌的主战员 确认",
+                0.99,
+                [
+                    new OcrTextLine(
+                        "选择要复制卡牌的主战员",
+                        0.99,
+                        new OcrTextRegion(730, 820, 180, 30)),
+                    new OcrTextLine(
+                        "确认",
+                        0.99,
+                        new OcrTextRegion(1450, 828, 70, 30))
+                ]),
+            input,
+            null,
+            matcher);
+        var task = new ChaosModeTask();
+
+        Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
+
+        var click = Assert.Single(input.Clicks);
+        Assert.InRange(click.X, 0.227, 0.229);
+        Assert.InRange(click.Y, 0.509, 0.511);
+        Assert.Equal(default, task.RunState.CopyMemberConfirmClickedAt);
+        Assert.Equal(1, task.RunState.CopyMemberAttemptIndex);
     }
 
     [Fact]

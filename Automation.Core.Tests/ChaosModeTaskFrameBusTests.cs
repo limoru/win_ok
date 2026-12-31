@@ -56,6 +56,8 @@ public sealed class ChaosModeTaskFrameBusTests
             ocr: new StaticOcrProvider(recognized),
             frameSamples: samples);
         var task = new ChaosModeTask(useFrameDispatchBus: true);
+        // 本页已经点过主战员（没点过时 OCR 判的「确认可用」不算数，先点主战员；见 ChaosNormalFlowTests.LiveRun1215…）。
+        task.RunState.CopyMemberAttemptIndex = 1;
 
         Assert.True(await task.RunOnceAsync(context, cancellation.Token));
 

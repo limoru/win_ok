@@ -1245,3 +1245,26 @@ private static bool IsCopyCardFrameFresh(ChaosModePage page)
   2. 只用 `templateConfirm`（橙色模板）或 `copymemberconfirm` 特征作为“已选中/确认可用”依据；`activeConfirm`（OCR+颜色）不要单独当“已选中”，并在页面刚切换的首帧/过渡帧先等一帧稳定；
   3. 「固定热点确认」在未选中主战员时是无效点击：失败 1 次就优先重点头像（或缩短 3 次 × 4 秒）；
   4. `stuck-log` 的「随机点页面区域」不应在 copy-member 页执行（可能选错主战员）。
+## 现状 · 2026-12-31 修复（针对 12-31 11:44 ~ 12:22 的记录）
+- **11:56 / 12:15 复制主战员页卡住 16~19 秒**：已修复（`HandleCopyMemberAsync`，`ChaosModeTask.ShopRest.cs`）。
+  1. 头像点击被点击前校验拦下（`LastClickBlocked`）时不记「已点击」，下一帧重新点同一候选；
+  2. OCR + 取色判的「确认可用」只在本页点过主战员之后才算数，模板认出是灰色按钮时也不算（12:15 过渡帧误判），
+     测试 `LiveRun1215CopyMemberIgnoresAnOcrActiveConfirmBeforeAnyMemberWasClicked`；
+  3. 看不到选中特征时固定热点确认从 3 次（各 4 秒冷却）减到 1 次；模板认出确认是灰色时不点热点，直接重点头像，
+     测试 `CopyMemberHotspotConfirmIsLimitedToOneAttempt`；
+  4. `stuck-log` 的「未知页面兜底：随机点页面区域」在复制主战员选择页不再执行（`ChaosModeTask.Progress.cs`）。
+- **事件不点放大镜**：已做。⚙「事件不点放大镜」（常用设置，默认关）：开启后事件页的放大镜（check / check2）不点，
+  动作键也不再是 `event-task-check`；特殊标记路由不受影响。测试 `MagnifierIsNotClickedWhenTheSkipSwitchIsOn`。
+- **12:01 冥想后「赋予闪光」页点了取消（冥想白花 200 信用点）**：已修复。`card-miss` 截图
+  （`diagnostics/archives/archive-20261231-120144-821-card-miss-…png`）里目标卡「主厨的御用助手」就在画面上；
+  采集记录里 12:01:42 / 12:01:43 两帧整屏 OCR 都没有这张卡的卡名（其他三张都读到了），卡被 `RecognizeCore` 丢掉。
+  同一帧的卡名条放大 2 倍能读出完整卡名，原尺寸只读出「主厨」。现在卡组页卡名为空时把卡名那一条放大 2 倍补读
+  （`ChaosCardRecognition.RecognizeDeck(readMissingName:)`、`ChaosModeTask.DeckCardNameReader`；标题栏下沿以上的不补读，
+  每帧最多 4 张），测试 `LiveRun1201DeckCardWithoutAnOcrNameIsReadAgainFromItsNameStrip`。
+- **OpenVINO**：12-31 实机（AMD CPU）日志「OCR 推理后端：cpu (OpenVINO 没有 CPU 设备；可用: CPUExecutionProvider/CPU/AMD)」，
+  插件在 AMD CPU 上不提供设备，已自动用 CPU。开关说明改为「只对 Intel CPU 有效」。
+- **11:51~11:53 装备给了刷存档主战员**：已改（用户 2026-12-31 确认）。开着⚙「不需要的装备分给队友」时，获得装备页面上
+  只有命中「装备1/2/3号位优先级」（按配置原文）的装备才给刷存档主战员；没命中的即使刷存档主战员这一位是空的也不给，交给分队友 / 提炼
+  （`ChaosEquipmentLogic.RequirePriorityMatch`）。这一位的优先级留空（= 不限装备名）、开关关闭、购买页、刷装备刻印模式、
+  认不出刷存档主战员时都照旧。测试 `LiveRun1152UnlistedEquipmentIsNotGivenToTheTargetEvenIntoAnEmptySlot`。
+- **11:59 获取装备的事件选了「复制」**：不是 bug（命中「必选任务优先级 = 复制」），未改。

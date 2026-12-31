@@ -1496,7 +1496,7 @@
                                                     </Grid.ColumnDefinitions>
                                                     <StackPanel Margin="0,0,12,0">
                                                         <TextBlock Text="用 OpenVINO 推理（重启生效）" Style="{StaticResource BodyText}" />
-                                                        <TextBlock Text="Intel 的推理库，跑在 CPU 上，AMD 的 CPU 也能用。i5-12500T 实测整帧 OCR 快约 30%、CPU 占用约减半，识别结果与关闭时相同。加载失败时自动改用 CPU。"
+                                                        <TextBlock Text="Intel 的推理库，只对 Intel CPU 有效：i5-12500T 实测整帧 OCR 快约 30%、CPU 占用约减半，识别结果与关闭时相同。AMD CPU 上 OpenVINO 不提供设备（12-31 实机），会自动改用 CPU，开了也没有影响。"
                                                                    Style="{StaticResource SecondaryText}"
                                                                    TextWrapping="Wrap"
                                                                    Margin="0,3,0,0" />

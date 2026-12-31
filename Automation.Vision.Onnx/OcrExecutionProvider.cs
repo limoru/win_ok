@@ -11,7 +11,8 @@ public static class OcrBackends
     /// <summary>
     /// OpenVINO 插件（Intel.ML.OnnxRuntime.EP.OpenVINO）跑在 CPU 上。i5-12500T 实测：24 张实机截图整帧 OCR
     /// 388～459 → 约 295 ms/张，CPU 占用 6.4 → 3.5 核，识别文字 504 行完全一致（2026-12-30）。
-    /// 插件只对 GPU / NPU 限定 Intel，CPU 不限厂商（AMD 也能用，提速多少要实机测）。
+    /// 只对 Intel CPU 有效：12-31 实机（AMD CPU）上插件没有给出任何设备
+    /// （「OpenVINO 没有 CPU 设备；可用: CPUExecutionProvider/CPU/AMD」），自动退回了 CPU。
     /// </summary>
     public const string OpenVino = "openvino";
 

@@ -59,6 +59,11 @@ public sealed partial class ChaosModeTask
 
     /// <summary>Give up waiting for the page change after this long (safety net only).</summary>
     private static readonly TimeSpan CopyMemberConfirmPageTimeout = TimeSpan.FromSeconds(12);
+
+    /// <summary>
+    /// 复制主战员：头像点击后看不到选中特征时，固定热点确认最多试几次再重点头像（原来 3 次，各 4 秒冷却）。
+    /// </summary>
+    private const int CopyMemberHotspotConfirmLimit = 1;
     private static readonly RelativeRegion RemoveButtonStateRegion = new(0.86, 0.88, 1.0, 0.99);
     private static readonly FeatureScaleRange RemoveButtonStateScales = new(0.90, 1.10, 0.05);
 
@@ -1521,7 +1526,11 @@ public sealed partial class ChaosModeTask
 
         IReadOnlyList<ChaosCardInfo> cards = page.Context.FeatureMatcher is null
             ? Array.Empty<ChaosCardInfo>()
-            : ChaosCardRecognition.RecognizeDeck(page.Frame, page.Recognized, page.Context.FeatureMatcher);
+            : ChaosCardRecognition.RecognizeDeck(
+                page.Frame,
+                page.Recognized,
+                page.Context.FeatureMatcher,
+                readMissingName: DeckCardNameReader(page));
         var priority = page.Context.Config.GetStringList(configKey);
         // 单选页面：点过一次就等页面变化，别在下一帧用另一条判定再点一次
         // （冥想页就因此把"剑鸣九霄"换成了"明灭剑 无限"）。只在真的点了卡之后才上锁，
@@ -1874,6 +1883,20 @@ public sealed partial class ChaosModeTask
         // active footer button as corroboration so the confirm step is reachable.
         var selectionConfirmed = FindCopyMemberSelectionConfirmation(page);
         var confirmButtonState = FindCopyMemberConfirmButtonState(page);
+        if (activeConfirm is not null
+            && (confirmButtonState.State == ConfirmButtonState.Disabled
+                || (page.State.CopyMemberAttemptIndex == 0 && page.State.CopyMemberCandidateClickedAt == default)))
+        {
+            // 实机 12-31 12:15：刚从上一页切进来的过渡帧上，OCR + 取色把灰色「确认」判成可用，
+            // 没选人就点了确认，又进 4 秒冷却 × 3 次固定热点，白等 19 秒。OCR 判的「确认可用」
+            // 只在本页点过头像之后才算数；模板认出是灰色按钮时也不算。
+            page.Context.LogDebug(
+                confirmButtonState.State == ConfirmButtonState.Disabled
+                    ? "底部「确认」按模板是灰色，OCR 判的可用不算数。"
+                    : "本页还没点过主战员，OCR 判的「确认可用」不算数，先点主战员。");
+            activeConfirm = null;
+        }
+
         if (!selectionConfirmed
             && activeConfirm is null
             && confirmButtonState.State == ConfirmButtonState.Unknown
@@ -1982,7 +2005,10 @@ public sealed partial class ChaosModeTask
                 page.State.CopyMemberCandidateClickedAt = default;
                 page.State.CopyMemberSelectionConfirmed = false;
 
-                if (page.State.CopyMemberHotspotConfirmAttempts < 3)
+                // 实机 12-31：没选中时固定热点确认是无效点击，3 次 × 4 秒冷却白等 12 秒。
+                // 模板认出确认是灰色 = 确实没选中，直接重点头像；认不出时只试 1 次热点确认。
+                if (confirmButtonState.State != ConfirmButtonState.Disabled
+                    && page.State.CopyMemberHotspotConfirmAttempts < CopyMemberHotspotConfirmLimit)
                 {
                     page.State.CopyMemberConfirmFingerprint = pageFingerprint;
                     page.State.CopyMemberHotspotConfirmAttempts++;
@@ -1996,8 +2022,8 @@ public sealed partial class ChaosModeTask
                     return true;
                 }
 
-                // Three hotspot confirms changed nothing, so the selection really is missing
-                // and one more avatar click is justified.
+                // The hotspot confirm changed nothing (or the template shows a grey confirm), so
+                // the selection really is missing and one more avatar click is justified.
                 page.State.CopyMemberHotspotConfirmAttempts = 0;
             }
             else
@@ -2040,6 +2066,15 @@ public sealed partial class ChaosModeTask
                 "选择要复制卡牌的主战员",
                 cancellationToken)
             .ConfigureAwait(false);
+        if (page.State.LastClickBlocked)
+        {
+            // 实机 12-31 11:56：头像点击被点击前校验拦下（没发出），原来仍记成「已点击」，
+            // 之后等 copymemberconfirm、固定热点确认 ×3，白等 16 秒。没发出就不记，下一帧重新点同一个候选。
+            page.State.CopyMemberAttemptIndex = attemptIndex;
+            page.State.CopyMemberCandidateClickedAt = default;
+            page.Context.LogDebug("复制主战员头像点击被拦下（未发出），下一帧重新点击同一候选。");
+        }
+
         return true;
     }
 

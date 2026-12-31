@@ -80,11 +80,17 @@ public static class ChaosCardRecognition
             // 闪光页截图上读不出类型文字（ChaosModeTaskScreenshotFrameBusTests 的截图），保留 0.90。
             allowEmptyTypeThreshold: 0.90);
 
+    /// <param name="readMissingName">
+    /// 卡名区域在整屏 OCR 里没有文字时，用它再读一次（调用方把那一条放大后单独识别）；返回空串表示放弃。
+    /// 实机 12-31 12:01：冥想后的「赋予闪光」页上「主厨的御用助手」两帧都没读出卡名，这张卡被丢掉，
+    /// 选卡页点了「取消」，冥想白花 200 信用点。
+    /// </param>
     public static IReadOnlyList<ChaosCardInfo> RecognizeDeck(
         BgraFrame frame,
         OcrFrameResult recognized,
         IFeatureMatcher featureMatcher,
-        FeatureSearchRegion? region = null)
+        FeatureSearchRegion? region = null,
+        Func<FeatureSearchRegion, string>? readMissingName = null)
         => RecognizeCore(
             frame,
             recognized,
@@ -97,7 +103,11 @@ public static class ChaosCardRecognition
             descriptionOffsets: (-0.0370, 0.0515, 0.1000, 0.3295),
             allowEmptyTypeThreshold: 0.90,
             nameOnlyThresholds: DeckNameOnlyThresholds,
-            markGoldBorder: true);
+            markGoldBorder: true,
+            readMissingName: readMissingName);
+
+    /// <summary>一帧里最多补读几张卡的卡名（每次约几十毫秒）。</summary>
+    internal const int MissingNameRereadLimit = 4;
 
     private static IReadOnlyList<ChaosCardInfo> RecognizeCore(
         BgraFrame frame,
@@ -111,8 +121,10 @@ public static class ChaosCardRecognition
         (double Left, double Top, double Right, double Bottom) descriptionOffsets,
         double? allowEmptyTypeThreshold = null,
         IReadOnlyDictionary<string, double>? nameOnlyThresholds = null,
-        bool markGoldBorder = false)
+        bool markGoldBorder = false,
+        Func<FeatureSearchRegion, string>? readMissingName = null)
     {
+        var rereads = 0;
         ArgumentNullException.ThrowIfNull(frame);
         ArgumentNullException.ThrowIfNull(recognized);
         ArgumentNullException.ThrowIfNull(featureMatcher);
@@ -164,6 +176,12 @@ public static class ChaosCardRecognition
                 descriptionOffsets.Right,
                 descriptionOffsets.Bottom);
             var name = RegionText(recognized, frame, nameRegion).Trim();
+            if (name.Length == 0 && readMissingName is not null && rereads < MissingNameRereadLimit)
+            {
+                rereads++;
+                name = readMissingName(nameRegion).Trim();
+            }
+
             if (name.Length == 0)
             {
                 continue;

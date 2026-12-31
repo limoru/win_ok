@@ -204,6 +204,34 @@ public static class ChaosEquipmentLogic
             $"品质{newLabel}{(higher ? "高于" : "不高于")}{currentLabel}");
     }
 
+    /// <summary>
+    /// 「只有命中优先级的才给刷存档主战员」（用户 2026-12-31，开着⚙「不需要的装备分给队友」时用）：
+    /// 实机 12-31 11:51~11:53 三件普通装备（命令：108号 / 突击护手 / 魔力蓝宝石）不在装备优先级里，只因为刷存档主战员那一位是空的
+    /// （空槽 0 ＜ 普通 1）就被 <see cref="DecideInstall"/> 判成升级装给了他。现在候选没命中这一位的优先级时一律不给，
+    /// 交给分队友 / 提炼；这一位的优先级留空（= 不限装备名）时照旧按品质比较。
+    /// </summary>
+    public static ChaosEquipmentInstallDecision RequirePriorityMatch(
+        ChaosEquipmentInstallDecision decision,
+        ChaosEquipmentCandidate candidate,
+        IReadOnlyList<string> rawSlotPriority)
+    {
+        ArgumentNullException.ThrowIfNull(decision);
+        ArgumentNullException.ThrowIfNull(candidate);
+        ArgumentNullException.ThrowIfNull(rawSlotPriority);
+        // 按配置原文判断是否命中（生效优先级会因独特装备限制去掉一些名字，那些交给独特装备规则说明原因）。
+        if (!decision.ShouldInstall
+            || rawSlotPriority.All(string.IsNullOrWhiteSpace)
+            || MatchEquipmentName(candidate.OcrName, rawSlotPriority).Rank is not null
+            || MatchEquipmentName(candidate.Name, rawSlotPriority).Rank is not null)
+        {
+            return decision;
+        }
+
+        return new ChaosEquipmentInstallDecision(
+            false,
+            $"不在装备{candidate.Slot + 1}号位优先级里（只有命中优先级的才给刷存档主战员）");
+    }
+
     /// <summary>Python _raw_equipment_priority (utils.py:2703)：某个装备位的配置原文；越界或缺失为空列表。</summary>
     public static IReadOnlyList<string> RawPriority(
         IReadOnlyList<IReadOnlyList<string>> rawPriorities,

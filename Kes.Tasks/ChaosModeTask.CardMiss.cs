@@ -12,6 +12,35 @@ namespace Kes.Tasks;
 /// </summary>
 public sealed partial class ChaosModeTask
 {
+    /// <summary>
+    /// 选卡页顶部标题栏的下沿：卡名在它上面就是被列表滚到标题栏底下了，看不见，不补读。
+    /// </summary>
+    private const double DeckHeaderBottom = 0.10;
+
+    /// <summary>
+    /// 卡组页卡名补读（12-31 12:01 card-miss 截图查出来的漏读）：整屏 OCR 先缩到 960 宽再检测文字，
+    /// 亮底上的长卡名（「主厨的御用助手」）偶尔整行漏检；把卡名那一条裁出来放大 2 倍再读一次
+    /// （同一张截图放大 2 倍能读出完整卡名，原尺寸只读出「主厨」）。只在卡名为空时调用，每帧最多
+    /// <see cref="ChaosCardRecognition.MissingNameRereadLimit"/> 张。
+    /// </summary>
+    private static Func<Automation.Core.Vision.FeatureSearchRegion, string> DeckCardNameReader(ChaosModePage page)
+        => region =>
+        {
+            if (region.Top < DeckHeaderBottom)
+            {
+                return string.Empty;
+            }
+
+            var lines = RecognizeSmallRegion(page, new RelativeRegion(region.Left, region.Top, region.Right, region.Bottom), scale: 2);
+            var name = string.Concat(lines.Select(line => line.Text.Trim()));
+            if (name.Length > 0)
+            {
+                page.Context.LogDebug($"卡名区域整屏 OCR 没读到，放大补读为「{name}」。");
+            }
+
+            return name;
+        };
+
     internal const int CardMissScreenshotLimit = 20;
 
     internal const string CardMissScreenshotLabel = "card-miss";

@@ -45,6 +45,10 @@ public sealed class ChaosEquipmentRulesTests
         ["装备3号位优先级"] = new[] { "异象石碑" }
     };
 
+    /// <summary>同一份配置再关掉⚙「不需要的装备分给队友」（关着时不在优先级里的装备仍按品质给刷存档主战员）。</summary>
+    private static Dictionary<string, object> TeammateSwitchOff(Dictionary<string, object> config)
+        => new(config) { [ChaosEquipmentLogic.UnneededEquipmentToTeammateKey] = false };
+
     private static readonly IReadOnlyList<IReadOnlyList<string>> RawSlotPriorities =
     [
         ["乱世之触", "混沌之识", "蚀化臂铠"],
@@ -364,6 +368,29 @@ public sealed class ChaosEquipmentRulesTests
         Assert.Equal(reason, decision.Reason);
     }
 
+    /// <summary>
+    /// 用户 2026-12-31：只有命中装备N号位优先级的才给刷存档主战员；没命中的即使这一位是空的（品质升级）也不给。
+    /// 实机 12-31 11:52:35「突击护手」(普通) 不在 2 号位优先级（颤动的细胞）里，只因空槽被装给了刷存档主战员。
+    /// </summary>
+    [Fact]
+    public void LiveRun1152UnlistedEquipmentIsNotGivenToTheTargetEvenIntoAnEmptySlot()
+    {
+        var unlisted = Candidate("突击护手", "突击护手", 1, "普通") with { Priority = ["颤动的细胞"], Rank = null };
+        var listed = unlisted with { OcrName = "颤动的细胞", Name = "颤动的细胞", Rank = 0 };
+
+        var upgrade = ChaosEquipmentLogic.DecideInstall("", "", unlisted);
+        Assert.True(upgrade.ShouldInstall);
+
+        var ruled = ChaosEquipmentLogic.RequirePriorityMatch(upgrade, unlisted, ["颤动的细胞"]);
+        Assert.False(ruled.ShouldInstall);
+        Assert.Equal("不在装备2号位优先级里（只有命中优先级的才给刷存档主战员）", ruled.Reason);
+
+        // 命中优先级的照常装；这一位的优先级留空 = 不限装备名，仍按品质。
+        Assert.True(ChaosEquipmentLogic.RequirePriorityMatch(
+            ChaosEquipmentLogic.DecideInstall("", "", listed), listed, ["颤动的细胞"]).ShouldInstall);
+        Assert.True(ChaosEquipmentLogic.RequirePriorityMatch(upgrade, unlisted with { Priority = [] }, ["", " "]).ShouldInstall);
+    }
+
     [Fact]
     public void SlotFromTypeUsesFirstMatchingTypeAndGameTextForms()
     {
@@ -643,14 +670,15 @@ public sealed class ChaosEquipmentRulesTests
         // 批次 W4：刷存档主战员不要 → 默认分给其他主战员（第 2 号），不再提炼。
         AssertSingleClick(input, MemberClickPoint(1));
         Assert.Equal(string.Empty, task.RunState.EquipmentNames[1]);
-        Assert.Contains(context.GetRecentLogs(), log => log.Contains("独特装备名额留给配置的", StringComparison.Ordinal));
+        Assert.Contains(context.GetRecentLogs(), log => log.Contains("只有命中优先级的才给刷存档主战员", StringComparison.Ordinal));
     }
 
     [Fact]
     public async Task InstallPageAllowsUnconfiguredUniqueWhenNoUniqueIsConfigured()
     {
         var page = new InstallPage("星光披风") { CandidateQuality = "传说" };
-        var (task, context, input) = Setup(page, NoUniquePriorities, trackTarget: true);
+        // 关掉「不需要的装备分给队友」：开着时不在优先级里的装备不给刷存档主战员（见 LiveRun1152… 测试）。
+        var (task, context, input) = Setup(page, TeammateSwitchOff(NoUniquePriorities), trackTarget: true);
 
         Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
 
@@ -776,7 +804,8 @@ public sealed class ChaosEquipmentRulesTests
         const string name = "无名新饰品QX";
         Assert.Null(Catalog.FindSlot(name));
         var page = new InstallPage(name) { Type = "生命值", CandidateQuality = "普通" };
-        var (task, context, input) = Setup(page, SlotPriorities, trackTarget: true);
+        // 关掉「不需要的装备分给队友」：开着时不在优先级里的装备不给刷存档主战员（见 LiveRun1152… 测试）。
+        var (task, context, input) = Setup(page, TeammateSwitchOff(SlotPriorities), trackTarget: true);
 
         Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
 

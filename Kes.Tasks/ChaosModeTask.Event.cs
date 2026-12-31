@@ -156,7 +156,7 @@ public sealed partial class ChaosModeTask
             return true;
         }
 
-        var check = FindEventCheckFeature(page);
+        var check = IsEventMagnifierSkipped(page) ? null : FindEventCheckFeature(page);
         if (check is not null && string.IsNullOrWhiteSpace(page.State.PendingEventOptionKey))
         {
             page.Context.LogInfo(
@@ -636,6 +636,16 @@ public sealed partial class ChaosModeTask
             .OrderByDescending(feature => feature.Confidence)
             .FirstOrDefault();
 
+    /// <summary>⚙「事件不点放大镜」（用户 2026-12-31）：事件页的放大镜（check / check2）不点。</summary>
+    internal const string EventSkipMagnifierKey = "事件不点放大镜";
+
+    /// <summary>
+    /// 开关打开时事件页遇到放大镜不再点击，直接按选项规则选（实机 12-31 11:54：不点放大镜时 3 个选项照样认得出）；
+    /// 特殊标记（special-marker-event 路由）不受影响。
+    /// </summary>
+    private static bool IsEventMagnifierSkipped(ChaosModePage page)
+        => page.Context.GetTaskConfig(EventSkipMagnifierKey, false);
+
     private static FeatureBox? FindEventCheckFeature(ChaosModePage page)
     {
         var checkRegion = new RelativeRegion(0.396, 0.286, 0.960, 0.718);
@@ -656,6 +666,7 @@ public sealed partial class ChaosModeTask
         }
 
         if (string.IsNullOrWhiteSpace(page.State.PendingEventOptionKey)
+            && !IsEventMagnifierSkipped(page)
             && FindEventCheckFeature(page) is not null)
         {
             return "event-task-check";

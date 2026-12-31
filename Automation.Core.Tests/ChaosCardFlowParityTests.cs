@@ -138,6 +138,37 @@ public sealed class ChaosCardFlowParityTests
         Assert.False(cards.Single(card => card.Name == "未选卡").Selected);
     }
 
+    [Fact]
+    public void LiveRun1201DeckCardWithoutAnOcrNameIsReadAgainFromItsNameStrip()
+    {
+        // 实机 12-31 12:01：「主厨的御用助手」的卡名整屏 OCR 两帧都没读到，卡被丢掉，选卡页点了「取消」。
+        // 卡名为空时用补读回调再读卡名那一条；补读也读不到才丢。
+        var matcher = new RegionFeatureMatcher();
+        var lines = new List<OcrTextLine>();
+        DeckCard(matcher, lines, "attack_in_deck", 0.30, 0.25, "采摘时刻");
+        DeckCard(matcher, lines, "skill_in_deck", 0.50, 0.25, "主厨的御用助手");
+        DeckCard(matcher, lines, "skill_in_deck", 0.70, 0.25, "充能特调");
+        lines.RemoveAll(line => line.Text is "主厨的御用助手" or "充能特调");
+        var asked = new List<FeatureSearchRegion>();
+
+        var cards = ChaosCardRecognition.RecognizeDeck(
+            CreateFrame(),
+            Ocr([.. lines]),
+            matcher,
+            readMissingName: region =>
+            {
+                asked.Add(region);
+                return region.Left < 0.6 ? "主厨的御用助手" : string.Empty;
+            });
+
+        Assert.Equal(["采摘时刻", "主厨的御用助手"], cards.Select(card => card.Name));
+        Assert.Equal(2, asked.Count);
+        Assert.InRange(asked[0].Top, 0.20, 0.21);
+        Assert.Equal(
+            ["采摘时刻"],
+            ChaosCardRecognition.RecognizeDeck(CreateFrame(), Ocr([.. lines]), matcher).Select(card => card.Name));
+    }
+
     // ------------------------------------------------------------------ h.handle_card_reward
 
     [Fact]

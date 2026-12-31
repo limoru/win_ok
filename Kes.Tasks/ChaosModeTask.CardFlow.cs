@@ -739,7 +739,11 @@ public sealed partial class ChaosModeTask
     {
         IReadOnlyList<ChaosCardInfo> cards = page.Context.FeatureMatcher is null
             ? Array.Empty<ChaosCardInfo>()
-            : ChaosCardRecognition.RecognizeDeck(page.Frame, page.Recognized, page.Context.FeatureMatcher);
+            : ChaosCardRecognition.RecognizeDeck(
+                page.Frame,
+                page.Recognized,
+                page.Context.FeatureMatcher,
+                readMissingName: DeckCardNameReader(page));
         LogCardSelectionCandidates(page, cards);
         if (flashPriority.Count == 0)
         {
