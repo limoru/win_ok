@@ -1161,3 +1161,18 @@ private static bool IsCopyCardFrameFresh(ChaosModePage page)
 - 规则 `ChaosEquipmentLogic.DecideInstall`（`ChaosEquipmentLogic.cs:177`，Python `_should_install_equipment`）：先比配置优先级排名，排名相同再比品质（空槽/未知 0 ＜ 普通 1 ＜ 史诗 2 ＜ 传说 3）；这三件都是「空槽(0) → 普通(1)」所以判为升级 → 装给刷存档主战员。只有它不需要时才进 `TryGiveUnneededEquipmentToTeammateAsync` 分队友（`ChaosModeTask.Equipment.cs:176`）。
 - 日志里「当前装备「未知」(未知)」是空槽的显示名（`currentName.Length == 0 ? "未知" : currentName`），后面原因也写了「品质普通高于未安装」；不是识别失败。
 - 结论：不是设置没生效，也不是回退到「默认给主战员」——这三件按现行规则算刷存档主战员需要的升级装备（空槽可装）。若希望「只有命中装备1/2/3号位优先级的才给刷存档主战员，其它即使空槽也分队友」，属于规则改动，待确认。
+
+## 需求 · 事件不点「放大镜」开关（2026-12-31 用户提出）
+
+**需求**：加一个开关；勾选后，事件阶段遇到「放大镜」标志就不再点击，只点「特殊标签」这一类（事件里的特殊标记）。
+
+**可行性判断：可行，改动小**（依据 2026-12-31 11:54 实机日志 + 代码）：
+
+- **放大镜** = `check` / `check2` 模板：`FindEventCheckFeature`（`ChaosModeTask.Event.cs:639`，搜索区域 0.396~0.960 × 0.286~0.718）。点击分支在 `HandleEventTaskAsync`（`ChaosModeTask.Event.cs:159` 起）：
+  `var check = FindEventCheckFeature(page); if (check is not null && string.IsNullOrWhiteSpace(page.State.PendingEventOptionKey))` → 日志「事件任务页面检测到check特征…优先点击」→ `ClickFeatureAsync(check, "点击事件任务check特征")`。
+  实机 11:54:34.751：`点击事件任务check特征，点击 (0.926, 0.589)`，就是事件画面右侧的放大镜。
+- **特殊标签 / 特殊标记** = 另一条独立路由 `special-marker-event`（priority 16，`ChaosModeTask.Immortal.cs:53`；`event-task` 是 40，`Routing.cs:75`），找 `special_marker` / `special_marker_2` 模板（橙黄色星标 / 紫色卷轴图标）。实机 11:54:32.551：`事件阶段检测到特殊标记，点击一下，点击 (0.733, 0.486)`（紫色图标）。它比 `event-task` 先匹配，不受放大镜分支影响。
+- 实机 11:54:32.518 那一帧（还没点放大镜）已经识别到 3 个事件选项；视频里 3 个选项按钮就在页面下方。11:54:34.751 点放大镜 → 11:54:35.787「点击屏幕事件」→ 11:54:37.690 重新列出 3 个选项 → 11:54:37.970 点选项。**所以不点放大镜仍然可以正常选选项，跳过是安全的**。
+- 需要同时留意 `ResolveEventTaskActionKey`（`ChaosModeTask.Event.cs:659-661`）：`FindEventCheckFeature(page) is not null` 时返回动作键 `"event-task-check"`；开关打开时这个键不再代表实际动作，建议一起用开关判断（否则只是动作去重键不同，不会出错，但可能多等帧）。
+- 实现建议（待做，本次未改代码）：`Kes.Tasks\Configuration\ChaosModeConfigSchema.cs` 增加 `Boolean("事件不点放大镜", false, "开启：事件页遇到放大镜（check / check2）不再点击，只点特殊标记（special_marker / special_marker_2）；关闭：保持现状")`（GUI 配置页会按 schema 自动出现该复选框）；`HandleEventTaskAsync` 的 check 分支加 `&& !page.Context.GetTaskConfig("事件不点放大镜", false)`。
+- 风险：低。默认关 = 现状；开启后只跳过 check 点击，事件选项选择、特殊标记路由都不受影响。唯一不确定：是否存在「必须先点放大镜才出现/才能点选项」的事件（目前实机没遇到；若出现可看日志里「识别到N个事件选项」为 0 的现场）。
