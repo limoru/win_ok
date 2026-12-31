@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "createdAt": "2026-12-31T12:06:01.372239+08:00",
+  "updatedAt": "2026-12-31T12:06:22.3164619+08:00",
+  "source": {
+    "kind": "capture"
+  },
+  "frame": {
+    "width": 1600,
+    "height": 900
+  },
+  "images": {
+    "original": "original.png",
+    "annotated": "annotated.png"
+  },
+  "note": "",
+  "annotations": [
+    {
+      "index": 1,
+      "kind": "region",
+      "label": "闪光页面",
+      "note": "",
+      "relative": {
+        "left": 0.0225,
+        "top": 0.2867,
+        "right": 0.9838,
+        "bottom": 0.7922
+      },
+      "pixels": {
+        "x": 36,
+        "y": 258,
+        "width": 1538,
+        "height": 455
+      }
+    }
+  ]
+}
