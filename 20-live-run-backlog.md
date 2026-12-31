@@ -1176,3 +1176,15 @@ private static bool IsCopyCardFrameFresh(ChaosModePage page)
 - 需要同时留意 `ResolveEventTaskActionKey`（`ChaosModeTask.Event.cs:659-661`）：`FindEventCheckFeature(page) is not null` 时返回动作键 `"event-task-check"`；开关打开时这个键不再代表实际动作，建议一起用开关判断（否则只是动作去重键不同，不会出错，但可能多等帧）。
 - 实现建议（待做，本次未改代码）：`Kes.Tasks\Configuration\ChaosModeConfigSchema.cs` 增加 `Boolean("事件不点放大镜", false, "开启：事件页遇到放大镜（check / check2）不再点击，只点特殊标记（special_marker / special_marker_2）；关闭：保持现状")`（GUI 配置页会按 schema 自动出现该复选框）；`HandleEventTaskAsync` 的 check 分支加 `&& !page.Context.GetTaskConfig("事件不点放大镜", false)`。
 - 风险：低。默认关 = 现状；开启后只跳过 check 点击，事件选项选择、特殊标记路由都不受影响。唯一不确定：是否存在「必须先点放大镜才出现/才能点选项」的事件（目前实机没遇到；若出现可看日志里「识别到N个事件选项」为 0 的现场）。
+
+## 记录 · 2026-12-31 11:59 获取装备的事件为什么选了「复制」（必选任务优先级命中，不是 bug）
+
+- 11:59:55.494（第3层第3节点，事件）3 个选项：
+  1. 「夺取火种复制1张所选卡牌」
+  2. 「清除细胞获得装备[颤动的细胞]，强制获得咒术卡牌[污染征兆]」
+  3. 「参与进化移除2张所选卡牌」
+- 11:59:55.706 日志：`命中必选任务优先级「复制」-> 描述: 夺取火种复制1张所选卡牌（忽略拉黑过滤）` → 选了第 1 个。
+- 方案「艾瑟娅 · 不朽的假说」的配置：`必选任务优先级 = "复制"`（`%LOCALAPPDATA%\KesAutomation\configs\task-profiles.json`）；schema 的默认值也是 `["复制"]`（`Kes.Tasks\Configuration\ChaosModeConfigSchema.cs:138`，说明文字写“留空不启用”）。
+- 代码：`HandleEventTaskAsync`（`ChaosModeTask.Event.cs:277` 起）先执行 `FindByPriority(selectable, page.Context.Config.GetStringList("必选任务优先级"), …)`；命中就直接选该选项，**排在拉黑过滤、装备优先级、任务优先级之前**。选项「夺取火种复制1张所选卡牌」命中关键词「复制」→ 直接选它。所以不是装备判定/拉黑豁免的 bug。
+- 如果想让这类事件优先拿需要的装备（2号位优先级 = 「颤动的细胞」）：把「必选任务优先级」清空（或删掉「复制」）即可。之后会走装备优先级：`装备[颤动的细胞]` 命中 2 号位优先级 → 选第 2 项「清除细胞获得装备[颤动的细胞]…」。
+- 备注：schema 注释“默认留空”，实际默认是 ["复制"]（与 Python 原默认值一致）。
