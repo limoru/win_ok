@@ -1149,3 +1149,15 @@ private static bool IsCopyCardFrameFresh(ChaosModePage page)
 - **OCR 推理后端**：新增「开发测试 → OCR 推理后端」开关（默认关 = CPU；开 = OpenVINO，重启生效，加载失败自动用 CPU，会话日志写「OCR 推理后端：…」）。
   i5-12500T 实测 24 张实机截图：388～459 → 约 265～295 ms/张，CPU 占用 6.4 → 3.5 核，504 行文字完全一致；Intel 核显（openvino-gpu）结果有变且首轮 127 秒，不用。
   需要 `offline-nuget\intel.ml.onnxruntime.ep.openvino.1.9.0.nupkg`（不在时照常编译，只是开了也是 CPU）；输出目录只留 win-x64 CPU 文件约 73 MB（`OpenVinoNative.targets`）。
+
+## 记录 · 2026-12-31 11:51–11:53 装备为什么还是给了刷存档主战员（设置确实开着，不是「默认」）
+
+- 方案「艾瑟娅 · 不朽的假说」(id 99e80ed6…) 的 `不需要的装备分给队友 = true`（`%LOCALAPPDATA%\KesAutomation\configs\task-profiles.json`），`IsUnneededEquipmentToTeammateEnabled`（`ChaosModeTask.Equipment.cs:163`）读到的就是这个值。
+- 本轮确实生效过一次：11:52:12.541 2号位「灾难之像」(传说) 刷存档主战员不需要（独特装备不在装备优先级中，名额留给「颤动的细胞」）→ **分给第1号主战员（队友）**（第1号主战员的2号位为空）。
+- 给刷存档主战员（第3号，头像匹配绑定）的三件都是被规则判为「需要 / 升级」：
+  - 11:51:43.682 1号位「命令：108号」(普通) 优于当前装备「未知」(未知)，原因=品质普通高于未安装 → 刷存档主战员（第3号）。当时第3号三格取色都是「未安装」。
+  - 11:52:35.831 2号位「突击护手」(普通) 优于当前装备「未知」(未知)，原因=品质普通高于未安装 → 第3号。
+  - 11:53:28.883 3号位「魔力蓝宝石」(普通) 优于当前装备「未知」(未知)，原因=品质普通高于未安装 → 第3号。
+- 规则 `ChaosEquipmentLogic.DecideInstall`（`ChaosEquipmentLogic.cs:177`，Python `_should_install_equipment`）：先比配置优先级排名，排名相同再比品质（空槽/未知 0 ＜ 普通 1 ＜ 史诗 2 ＜ 传说 3）；这三件都是「空槽(0) → 普通(1)」所以判为升级 → 装给刷存档主战员。只有它不需要时才进 `TryGiveUnneededEquipmentToTeammateAsync` 分队友（`ChaosModeTask.Equipment.cs:176`）。
+- 日志里「当前装备「未知」(未知)」是空槽的显示名（`currentName.Length == 0 ? "未知" : currentName`），后面原因也写了「品质普通高于未安装」；不是识别失败。
+- 结论：不是设置没生效，也不是回退到「默认给主战员」——这三件按现行规则算刷存档主战员需要的升级装备（空槽可装）。若希望「只有命中装备1/2/3号位优先级的才给刷存档主战员，其它即使空槽也分队友」，属于规则改动，待确认。
