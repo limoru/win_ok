@@ -1417,3 +1417,18 @@ private static bool IsCopyCardFrameFresh(ChaosModePage page)
   - 补全干员复制次数逻辑后要删：上述 3 个状态字段、`TemporaryCopyMemberSkipAttemptLimit` / `TemporaryCopyMemberSkipTimeout`、`HandleCopyMemberAsync` 和 `HandleCopyCardChoiceAsync` 里的临时分支，以及 `ResetCopyMemberFlowState` 里的 `CopyMemberAttemptCount` 重置。
 - 测试：新增 `CopyMemberTemporarySkipStartsAtRetryLimitAndAvoidsTargetAvatar`、`CopyCardChoiceTemporarySkipClicksSkipInsteadOfCopyingACard`；CopyMember / 临时跳过相关 14 个测试通过；快测试 1859 通过 / 17 失败 / 总计 1876（17 个仍是老的 `%TEMP%` 失败）。
 - 未做/限制：还没有按干员记录复制次数的完整逻辑；临时跳过需要其他主战员可以被选中（目标干员满了但其他干员未满时成立）。如果其他干员也选不中，30 秒后会清掉 pending 重新尝试，仍可能需要完整逻辑收尾。
+
+## BUG · 2027-01-02 01:32–01:36 WIN-01 卡在事件「补给员的餐」选项页（点过「询问研究员…」回到同一页；OCR「餐食」→「餐」导致页面签名不匹配，不换到另一个选项）
+
+- 现场（WIN-01，run `WIN-01-1-20270102001546754`）：
+  - 01:32:02.885 识别到事件选项：「询问研究员确认信息[补给员的餐食]」「帮忙拆解触发事件[拆解支援]」；未命中优先级，随机选前者。
+  - 01:32:03.126 / 03.288 同位置连点两次（选中 + 确认）；01:32:03.836 调试：已点选的选项「询问研究员确认信息补」之后页面离开过选项页（路由=无）；随后回到同一选项页。
+  - 从 01:32:05.522 起 OCR 把第一个选项读成「询问研究员确认信息[补给员的餐]」（少了一个「食」；实际游戏画面仍是「餐食」，已截图确认），而选项文字签名要求严格相等；之后每帧都是 `事件选项已点击 2 次（选中+确认），不再重复点击，等待页面变化。`，`画面卡住` 从 01:32:11 开始涨到约 279 秒；直到 01:36:45 才继续。
+  - 01:36:45.835 状态更新为节点 7 事件，01:36:45.936 检测到「继续」按钮并点击，之后正常进入路线/商店。日志看不出是谁推进的（如果刚才手动点了右侧「帮忙拆解触发事件[拆解支援]」，就是手动解除）。
+- 根因（代码）：
+  - `Kes.Tasks\ChaosModeTask.Event.cs` 的 W2 逻辑：`BuildEventOptionPageSignature` 只保留选项描述里的字母/数字后拼成字符串（`:771-777`），`IsReturnedToSameEventOptionPage` 要求旧签名与新签名 `StringComparison.Ordinal` 完全相等（`:805-813`），`TrySwitchFromReturnedEventOption` 不相等就直接返回 null（`:825-828`）。
+  - `BuildEventOptionKey` 只取前 10 个字母数字（`:918-922`），两边 `PendingEventOptionKey` 都是「询问研究员确认信息补」，所以能匹配到同一个待确认选项；但 OCR 少了一个「食」导致整页签名不同，识别不出「回到了同一选项页」，既不把旧选项记为已试过，也不改选「帮忙拆解触发事件[拆解支援]」。
+  - 结果：进入 `PendingEventOptionAttempts >= 2` 的等待分支，`事件选项已点击 2 次` 每帧重复、`画面卡住` 一直涨，形成等待死循环。
+- 不是复制问题：本轮 01:22:45、01:27:25、01:30:36 的复制主战员都走了正常的「复制主战员确认（模板定位的橙色按钮已可用）」，日志里没有任何 `临时保底/临时逻辑/临时跳过` 标记。新的临时复制跳过逻辑没有触发。
+- 手动恢复：在这个事件页点右侧「帮忙拆解 触发事件[拆解支援]」即可继续；当前已经恢复运行。
+- 修复方向（待确认，本次未改代码）：选项页签名比较不要要求 OCR 文本逐字相等（例如签名改用选项 key 集合或模糊匹配，或只判断「之前离开过且现在又是事件选项页」）。补回归测试：先点「询问研究员确认信息[补给员的餐食]」→回到同页但 OCR 变成「[补给员的餐]」→ 应改选「帮忙拆解触发事件[拆解支援]」。
