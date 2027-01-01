@@ -1405,3 +1405,15 @@ private static bool IsCopyCardFrameFresh(ChaosModePage page)
   5. 日志：满 3 次时明确写「干员 XXX 本局已复制 3/3 次，不能再选/换人/跳过」，禁止再进入头像+固定热点循环。
   6. 区分两层限制：干员最多复制 3 次（本条）与「复制卡牌列表」的卡牌名配额（`9d39455`）是两层；实现时要同时满足。
 - 待实机确认：满 3 次时该干员是置灰、不可点，还是能点但没有选中标志；全队都满 3 次时页面有哪些可点的退出按钮；复制次数在界面上的显示位置（如有）。
+
+## 临时功能 · 复制主战员重试到上限仍选不中 → 跳过本次复制（2027-01-02 用户要求；待干员复制次数逻辑补全后删除）
+
+- 背景：干员最多复制 3 次；满 3 次后主战员选择页不允许选中，程序没有次数记录就会一直重试（见 `a3ac361`）。
+- 实现（全部带 `TODO：干员复制次数逻辑补全后删除` 标记）：
+  - `ChaosRunState.cs`：`CopyMemberAttemptCount`、`CopyMemberTemporarySkipPending`、`CopyMemberTemporarySkipPendingSince`；`ResetMission` 清零。
+  - `ChaosModeTask.ShopRest.cs`：`TemporaryCopyMemberSkipAttemptLimit = 3`、`TemporaryCopyMemberSkipTimeout = 30s`；`HandleCopyMemberAsync` 每点一次头像计数（被点击前校验拦下、没发出的不记），在准备点第 4 次前达到上限则不再重试目标，转入 pending。
+  - `HandleCopyCardChoiceAsync`：pending 有效期内只找「取消/跳过」并点击，**绝不选卡**；点击被拦下时保留 pending 下一帧重试；完成、正常进入选卡页或超时都会清理状态。
+  - **实机确认：主战员选择页本身没有「跳过」按钮（20270101 的 collect-frame 截图）；所以临时跳过是「点其他主战员 → 确认 → 在复制选卡页立即点跳过」，不会复制其他主战员的卡。**
+  - 补全干员复制次数逻辑后要删：上述 3 个状态字段、`TemporaryCopyMemberSkipAttemptLimit` / `TemporaryCopyMemberSkipTimeout`、`HandleCopyMemberAsync` 和 `HandleCopyCardChoiceAsync` 里的临时分支，以及 `ResetCopyMemberFlowState` 里的 `CopyMemberAttemptCount` 重置。
+- 测试：新增 `CopyMemberTemporarySkipStartsAtRetryLimitAndAvoidsTargetAvatar`、`CopyCardChoiceTemporarySkipClicksSkipInsteadOfCopyingACard`；CopyMember / 临时跳过相关 14 个测试通过；快测试 1859 通过 / 17 失败 / 总计 1876（17 个仍是老的 `%TEMP%` 失败）。
+- 未做/限制：还没有按干员记录复制次数的完整逻辑；临时跳过需要其他主战员可以被选中（目标干员满了但其他干员未满时成立）。如果其他干员也选不中，30 秒后会清掉 pending 重新尝试，仍可能需要完整逻辑收尾。

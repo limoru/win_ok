@@ -1434,6 +1434,106 @@ public sealed class ChaosNormalFlowTests
     }
 
     [Fact]
+    public async Task CopyMemberTemporarySkipStartsAtRetryLimitAndAvoidsTargetAvatar()
+    {
+        // 临时保底（TODO：干员复制次数逻辑补全后删除）：
+        // 目标主战员连续点头像到上限仍没有确认选中，不再重试目标；改为点其他主战员
+        // 进入复制选卡页，然后由选卡页立即点「跳过」。
+        var frame = CreateFrame();
+        var matcher = new StaticFeatureMatcher(
+            new Dictionary<string, IReadOnlyList<FeatureBox>>
+            {
+                // 右侧主战员（(0.755, 0.508)）是刷存档目标（绯）。
+                ["target_member_large"] = [new FeatureBox("target_member_large", 1200, 430, 20, 20, 0.90)]
+            });
+        var input = new RecordingInputSink();
+        var context = CreateContext(
+            frame,
+            new OcrFrameResult(
+                "选择要复制卡牌的主战员",
+                0.99,
+                [
+                    new OcrTextLine(
+                        "选择要复制卡牌的主战员",
+                        0.99,
+                        new OcrTextRegion(730, 820, 180, 30))
+                ]),
+            input,
+            null,
+            matcher);
+        var task = new ChaosModeTask();
+        task.RunState.CopyMemberAttemptIndex = 1;
+        task.RunState.CopyMemberCandidateClickedAt = DateTimeOffset.MinValue;
+        task.RunState.CopyMemberHotspotConfirmAttempts = 1;
+        task.RunState.CopyMemberAttemptCount = 3;
+
+        Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
+
+        // 达到上限这一帧只切换临时跳过模式，不再点第 4 次头像。
+        Assert.Empty(input.Clicks);
+        Assert.True(task.RunState.CopyMemberTemporarySkipPending);
+        Assert.Contains(
+            context.GetRecentLogs(),
+            log => log.Contains("到达重试上限", StringComparison.Ordinal));
+
+        Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
+
+        var click = Assert.Single(input.Clicks);
+        // 临时跳过阶段避开目标（绯），改点左侧其他主战员。
+        Assert.InRange(click.X, 0.227, 0.229);
+        Assert.InRange(click.Y, 0.509, 0.511);
+        Assert.True(task.RunState.CopyMemberTemporarySkipPending);
+    }
+
+    [Fact]
+    public async Task CopyCardChoiceTemporarySkipClicksSkipInsteadOfCopyingACard()
+    {
+        // 临时保底（TODO：干员复制次数逻辑补全后删除）：
+        // 为了离开主战员选择页选了其他主战员后，复制选卡页必须直接跳过，不能复制其他主战员的牌。
+        var frame = CreateFrame();
+        var matcher = new StaticFeatureMatcher(
+            new Dictionary<string, IReadOnlyList<FeatureBox>>());
+        var input = new RecordingInputSink();
+        var context = CreateContext(
+            frame,
+            new OcrFrameResult(
+                "请选择要复制的卡牌。",
+                0.99,
+                [
+                    new OcrTextLine(
+                        "请选择要复制的卡牌。",
+                        0.99,
+                        new OcrTextRegion(700, 90, 200, 40)),
+                    new OcrTextLine(
+                        "跳过",
+                        0.99,
+                        new OcrTextRegion(1450, 810, 70, 30))
+                ]),
+            input,
+            new Dictionary<string, object>
+            {
+                ["复制卡牌列表"] = new[] { "燎原" }
+            },
+            matcher);
+        var task = new ChaosModeTask();
+        task.RunState.CopyMemberTemporarySkipPending = true;
+        task.RunState.CopyMemberTemporarySkipPendingSince = DateTimeOffset.UtcNow;
+        task.RunState.CopyMemberAttemptCount = 1;
+
+        Assert.True(await task.RunOnceAsync(context, CancellationToken.None));
+
+        var click = Assert.Single(input.Clicks);
+        Assert.InRange(click.X, 0.925, 0.931);
+        Assert.InRange(click.Y, 0.914, 0.920);
+        Assert.False(task.RunState.CopyMemberTemporarySkipPending);
+        Assert.Equal(default, task.RunState.CopyMemberTemporarySkipPendingSince);
+        Assert.Equal(0, task.RunState.CopyMemberAttemptCount);
+        Assert.Contains(
+            context.GetRecentLogs(),
+            log => log.Contains("跳过本次复制", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task StaleFrameThatCannotBeRecapturedIsNeverClicked()
     {
         // Global guard: a decision frame older than 500 ms is corroborated with a newer frame

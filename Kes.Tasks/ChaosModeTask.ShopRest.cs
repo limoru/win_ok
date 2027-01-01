@@ -64,6 +64,15 @@ public sealed partial class ChaosModeTask
     /// 复制主战员：头像点击后看不到选中特征时，固定热点确认最多试几次再重点头像（原来 3 次，各 4 秒冷却）。
     /// </summary>
     private const int CopyMemberHotspotConfirmLimit = 1;
+
+    // 临时保底（TODO：干员复制次数逻辑补全后删除）：
+    // 2027-01-01 23:13–23:48 实机：目标干员本局已复制满 3 次，游戏不再允许选中；
+    // 程序反复点头像/固定热点确认，卡了约 35 分钟。这里先按「最多尝试 3 次头像」兜底：
+    // 仍没确认选中就放弃本次复制，改为点其他主战员进入选卡页后立即点「跳过」。
+    private const int TemporaryCopyMemberSkipAttemptLimit = 3;
+
+    /// <summary>临时跳过流程的有效期；超时后清除，避免影响之后的正常复制。</summary>
+    private static readonly TimeSpan TemporaryCopyMemberSkipTimeout = TimeSpan.FromSeconds(30);
     private static readonly RelativeRegion RemoveButtonStateRegion = new(0.86, 0.88, 1.0, 0.99);
     private static readonly FeatureScaleRange RemoveButtonStateScales = new(0.90, 1.10, 0.05);
 
@@ -1670,6 +1679,21 @@ public sealed partial class ChaosModeTask
                ?? buttons.FirstOrDefault(line => ContainsAny(page, line, "跳过"));
     }
 
+    /// <summary>
+    /// 清空「复制主战员选择」页的进度状态：正常进入复制选卡页、临时跳过完成或超时时调用。
+    /// 不触碰 <see cref="ChaosRunState.CopyMemberTemporarySkipPending"/>。
+    /// </summary>
+    private static void ResetCopyMemberFlowState(ChaosRunState state)
+    {
+        state.CopyMemberAttemptIndex = 0;
+        state.CopyMemberSelectionConfirmed = false;
+        state.CopyMemberCandidateClickedAt = default;
+        state.CopyMemberConfirmClickedAt = default;
+        state.CopyMemberConfirmFingerprint = string.Empty;
+        state.CopyMemberHotspotConfirmAttempts = 0;
+        state.CopyMemberAttemptCount = 0;
+    }
+
     private static void LogCardSelectionCandidates(
         ChaosModePage page,
         IReadOnlyList<ChaosCardInfo> cards)
@@ -1693,10 +1717,54 @@ public sealed partial class ChaosModeTask
         }
 
         page.Context.LogInfo("检测到复制卡牌选择页面", "activity");
-        page.State.CopyMemberAttemptIndex = 0;
-        page.State.CopyMemberSelectionConfirmed = false;
-        page.State.CopyMemberCandidateClickedAt = default;
-        page.State.CopyMemberConfirmClickedAt = default;
+
+        // 临时保底（TODO：干员复制次数逻辑补全后删除）：
+        // 目标主战员重试到上限后，复制选卡页只负责点「跳过」，绝不选卡，否则会复制到其他主战员。
+        if (page.State.CopyMemberTemporarySkipPending)
+        {
+            if (DateTimeOffset.UtcNow - page.State.CopyMemberTemporarySkipPendingSince
+                > TemporaryCopyMemberSkipTimeout)
+            {
+                page.State.CopyMemberTemporarySkipPending = false;
+                page.State.CopyMemberTemporarySkipPendingSince = default;
+                page.Context.LogInfo(
+                    "临时跳过流程已超时，清除跳过标记，恢复正常复制卡牌选择。",
+                    "warning");
+            }
+            else
+            {
+                var temporarySkip = FindCardSelectionCancelOrSkip(page);
+                if (temporarySkip is null)
+                {
+                    page.Context.LogInfo(
+                        "临时逻辑：准备跳过本次复制，但当前帧未识别到「跳过」按钮，等待下一帧。",
+                        "warning");
+                    return true;
+                }
+
+                page.Context.LogInfo(
+                    "临时逻辑（重试达到上限）：跳过本次复制，不选择任何卡牌。",
+                    "warning");
+                await ClickSkipTextAsync(
+                        page,
+                        temporarySkip,
+                        "临时跳过本次复制（复制主战员重试达到上限）",
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                if (!page.State.LastClickBlocked)
+                {
+                    ResetCopyMemberFlowState(page.State);
+                    page.State.CopyMemberTemporarySkipPending = false;
+                    page.State.CopyMemberTemporarySkipPendingSince = default;
+                }
+
+                return true;
+            }
+        }
+
+        ResetCopyMemberFlowState(page.State);
+        page.State.CopyMemberTemporarySkipPending = false;
+        page.State.CopyMemberTemporarySkipPendingSince = default;
         var target = FindFeatureOne(
             page,
             "target",
@@ -1820,7 +1888,30 @@ public sealed partial class ChaosModeTask
 
         page.Context.LogInfo("检测到卡牌复制主战员选择事件，进行相应操作", "activity");
         var clickPositions = PrioritizeTargetMemberClicks(page, out var targetMatched);
-        if (targetMatched && clickPositions.Count > 1)
+        if (page.State.CopyMemberTemporarySkipPending)
+        {
+            if (DateTimeOffset.UtcNow - page.State.CopyMemberTemporarySkipPendingSince
+                > TemporaryCopyMemberSkipTimeout)
+            {
+                page.State.CopyMemberTemporarySkipPending = false;
+                page.State.CopyMemberTemporarySkipPendingSince = default;
+                ResetCopyMemberFlowState(page.State);
+                page.Context.LogInfo(
+                    "临时跳过流程已超时，清除跳过标记，恢复正常复制主战员选择。",
+                    "warning");
+            }
+            else if (targetMatched && clickPositions.Count > 1)
+            {
+                // 临时保底：不再点目标主战员，改点其他主战员进入选卡页；下一页由
+                // HandleCopyCardChoiceAsync 立即点「跳过」，不会复制其他主战员的卡牌。
+                clickPositions = clickPositions.Skip(1).ToArray();
+                targetMatched = false;
+            }
+        }
+
+        if (!page.State.CopyMemberTemporarySkipPending
+            && targetMatched
+            && clickPositions.Count > 1)
         {
             // A verified target must never fall through to another member;
             // the remaining positions belong to the no-target fallback path.
@@ -1865,6 +1956,7 @@ public sealed partial class ChaosModeTask
             page.State.CopyMemberConfirmClickedAt = DateTimeOffset.UtcNow;
             page.State.CopyMemberConfirmFingerprint = pageFingerprint;
             page.State.CopyMemberHotspotConfirmAttempts = 0;
+            page.State.CopyMemberAttemptCount = 0;
             page.Context.LogInfo(
                 "复制主战员确认（模板定位的橙色按钮已可用）",
                 "activity");
@@ -1927,6 +2019,7 @@ public sealed partial class ChaosModeTask
 
             page.State.CopyMemberSelectionConfirmed = true;
             page.State.CopyMemberCandidateClickedAt = default;
+            page.State.CopyMemberAttemptCount = 0;
         }
 
         // 确认命令发送后必须先等待它自己的结果，不能被“未看到确认按钮”误判成选人超时。
@@ -2042,6 +2135,21 @@ public sealed partial class ChaosModeTask
             return false;
         }
 
+        // 临时保底（TODO：干员复制次数逻辑补全后删除）：
+        // 这次又要点头像说明上一次尝试已经失败；达到上限时不再点下一次，
+        // 转入「跳过本次复制」流程（先选其他主战员，再在选卡页立即跳过）。
+        if (!page.State.CopyMemberTemporarySkipPending
+            && page.State.CopyMemberAttemptCount >= TemporaryCopyMemberSkipAttemptLimit)
+        {
+            page.State.CopyMemberTemporarySkipPending = true;
+            page.State.CopyMemberTemporarySkipPendingSince = DateTimeOffset.UtcNow;
+            ResetCopyMemberFlowState(page.State);
+            page.Context.LogInfo(
+                $"临时保底（待干员复制次数逻辑补全后删除）：复制主战员已尝试 {TemporaryCopyMemberSkipAttemptLimit} 次仍未确认选中（到达重试上限），准备跳过本次复制。",
+                "warning");
+            return true;
+        }
+
         var attemptIndex = page.State.CopyMemberAttemptIndex;
         if (attemptIndex < 0 || attemptIndex >= clickPositions.Count)
         {
@@ -2059,6 +2167,7 @@ public sealed partial class ChaosModeTask
         page.State.CopyMemberCandidateClickedAt = now;
         page.State.CopyMemberSelectionConfirmed = false;
         page.State.CopyMemberHotspotConfirmAttempts = 0;
+        page.State.CopyMemberAttemptCount++;
         page.Context.LogInfo($"点击位置 ({position.X:0.000}, {position.Y:0.000})", "activity");
         await ClickPointAsync(
                 page,
@@ -2072,6 +2181,7 @@ public sealed partial class ChaosModeTask
             // 之后等 copymemberconfirm、固定热点确认 ×3，白等 16 秒。没发出就不记，下一帧重新点同一个候选。
             page.State.CopyMemberAttemptIndex = attemptIndex;
             page.State.CopyMemberCandidateClickedAt = default;
+            page.State.CopyMemberAttemptCount = Math.Max(0, page.State.CopyMemberAttemptCount - 1);
             page.Context.LogDebug("复制主战员头像点击被拦下（未发出），下一帧重新点击同一候选。");
         }
 

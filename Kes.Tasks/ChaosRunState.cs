@@ -233,6 +233,22 @@ public sealed partial class ChaosRunState
     /// not harmless: the selection toggles off, and the page then never leaves.
     /// </summary>
     public int CopyMemberHotspotConfirmAttempts { get; set; }
+
+    /// <summary>
+    /// 临时保底（TODO：干员复制次数逻辑补全后删除）：本次「复制主战员选择」已经点了多少次头像。
+    /// 达到上限仍未确认选中时，不再重试目标主战员，改为跳过本次复制奖励。
+    /// </summary>
+    public int CopyMemberAttemptCount { get; set; }
+
+    /// <summary>
+    /// 临时保底（TODO：干员复制次数逻辑补全后删除）：已经决定跳过本次复制奖励。
+    /// 主战员选择页没有「跳过」按钮，因此先点其他主战员进入选卡页，再在选卡页立即点「跳过」。
+    /// </summary>
+    public bool CopyMemberTemporarySkipPending { get; set; }
+
+    /// <summary>临时保底流程开始时间；超时后清除，避免误伤之后的正常复制。</summary>
+    public DateTimeOffset CopyMemberTemporarySkipPendingSince { get; set; }
+
     public int MainMemberFlashAttemptIndex { get; set; }
     public DateTimeOffset MainMemberFlashCandidateClickedAt { get; set; }
     public DateTimeOffset MainMemberFlashConfirmClickedAt { get; set; }
@@ -593,6 +609,9 @@ public sealed partial class ChaosRunState
         CopyMemberConfirmClickedAt = default;
         CopyMemberConfirmFingerprint = string.Empty;
         CopyMemberHotspotConfirmAttempts = 0;
+        CopyMemberAttemptCount = 0;
+        CopyMemberTemporarySkipPending = false;
+        CopyMemberTemporarySkipPendingSince = default;
         CopyCardClickedAt = default;
         CopyCardFallbackPoint = null;
         FooterConfirmClickedAt = default;
@@ -625,4 +644,3 @@ public sealed partial class ChaosRunState
         ResetArchiveTracking();
     }
 }
-
