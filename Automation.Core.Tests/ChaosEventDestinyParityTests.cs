@@ -409,7 +409,7 @@ public sealed class ChaosEventDestinyParityTests
             .Option(MiddleX, "复制一张卡牌")
             .Feature("memoryshards", 0.50, 0.40, 0.90)
             .Feature("treasure", 0.30, 0.60, 0.95)
-            .Feature("eyes", 0.80, 0.20, 0.75)
+            .Feature("eyes", 0.80, 0.20, 0.85)
             .RunAsync(config: Config(("任务优先级", new[] { "复制" })));
 
         Assert.True(result.Handled);
@@ -417,14 +417,15 @@ public sealed class ChaosEventDestinyParityTests
     }
 
     [Theory]
-    [InlineData(0.72, true)]
-    [InlineData(0.69, false)]
-    public async Task TreasureBranchUsesThresholdPointSeven(double confidence, bool clicked)
+    [InlineData(0.82, true)]
+    [InlineData(0.78, false)]
+    public async Task TreasureBranchUsesThresholdPointEight(double confidence, bool clicked)
     {
-        // 0.72 低于奖励图标分支的 0.75，但达到宝箱类图标分支的 0.7。
+        // 2027-01-01：宝箱类图标分支阈值 0.7 → 0.8（实机「诡异的锅」插画被 treasure3 以 0.712~0.724 误命中）。
+        // 用 eyes（不在奖励图标模板里，不会被 0.75 的奖励图标分支先命中）测试这个 0.8 阈值。
         var result = await new EventScene()
             .Option(MiddleX, "复制一张卡牌")
-            .Feature("treasure2", 0.40, 0.40, confidence)
+            .Feature("eyes", 0.40, 0.40, confidence)
             .RunAsync(config: Config(("任务优先级", new[] { "复制" })));
 
         if (clicked)

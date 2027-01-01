@@ -37,7 +37,9 @@ public sealed partial class ChaosModeTask
     private static readonly string[] EventTreasureFeatureNames =
         ["treasure", "treasure2", "treasure3", "memoryshards", "data_of_light", "eyes"];
     private static readonly RelativeRegion EventTreasureRegion = new(0.084, 0.121, 0.991, 0.762);
-    private const double EventTreasureThreshold = 0.7;
+    // 2027-01-01（用户要求）：0.7 → 0.8。实机 2026-12-31 19:20「诡异的锅」事件插画被 treasure3 以
+    // 0.712~0.724 误命中（0.7 阈值），点了 72 次锅体；与事件选项特征阈值 0.80 对齐。
+    private const double EventTreasureThreshold = 0.8;
 
     // Python utils.py:4152-4172：精密加工记忆 / 雕琢记忆事件。描述匹配是「连续包含」。
     private static readonly string[] PrecisionMemoryLeaveKeywords = ["就此离开", "离开", "事件结束"];

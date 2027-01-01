@@ -1289,3 +1289,11 @@ private static bool IsCopyCardFrameFresh(ChaosModePage page)
 2. 同一特征点过 1~2 次画面不变（或同位置同特征再次命中）就记住并跳过，不再点它，继续走后面的 check / 选项选择。
 3. `stuck-log` 在「事件任务页」也不应做可能无效的点击；让事件处理器在宝箱点击无效后直接选选项。
 4. 本页有放大镜（check）图标，事件「不点放大镜」若开启也会跳过它 → 更应修好 treasure 误命中，否则只是少点一次放大镜，仍会卡在 treasure3。
+
+## 现状 · 2027-01-01 事件宝箱类图标阈值 0.7 → 0.8（用户要求）
+
+- `Kes.Tasks\ChaosModeTask.Event.cs`：`EventTreasureThreshold = 0.7` → **`0.8`**（`HandleEventTaskAsync` 里 `FindEventTreasureFeature` 用；与事件选项特征阈值 0.80 对齐）。
+- 起因：2026-12-31 19:20「诡异的锅」事件插画被 treasure3 以 0.712~0.724 误命中，点了锅 72 次（见上一条记录）。
+- 取舍：实机还见过真实图标命中的低置信度 0.7041（12-31 12:09:10，treasure3）和 0.7203（12-31 12:12:36，treasure），都低于新的 0.8（也低于奖励图标分支的 0.75）→ 以后这类低置信度的真实图标不会再被点；更精细的区分（如“点一次不变就跳过”）留待后续。
+- 测试：`ChaosEventDestinyParityTests.TreasureBranchUsesThresholdPointSeven` → `TreasureBranchUsesThresholdPointEight`（0.82 命中 / 0.78 不命中，改用 eyes 特征）；`TreasureFeaturesInTheTaskAreaAreClickedTopMostFirst` 的 eyes 置信度 0.75 → 0.85。
+- 验证：build 0 警告 0 错误；快测试 1857 通过 / 17 失败 / 0 跳过 / 1874（17 个仍是 %TEMP% 权限环境问题）。
