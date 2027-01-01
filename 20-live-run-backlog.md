@@ -1308,3 +1308,37 @@ private static bool IsCopyCardFrameFresh(ChaosModePage page)
 - 变化瞬间正好在 17:16:06–08 事件结束（选「劝开争执的两人…随机获得稀有~传说装备」）→ 点「点击屏幕事件」→ 换成装备页；那一帧 `wait=1065ms dt=1581ms`（等了一秒多），像是窗口尺寸变化后 WGC 重建抓帧的一次停顿。
 - 1920x1057 = 1920x1080 的屏幕去掉约 23px 标题栏 → 像是**游戏窗口被最大化**（或手动拖到接近全屏的窗口大小）。程序不会改游戏窗口大小/分辨率：抓帧是 WindowsGraphicsCapture 读游戏窗口客户区，窗口多大帧就多大；代码里唯一的 `ShowWindow(SW_RESTORE)` 只在窗口最小化时恢复（`Automation.Targets.Windows\WindowsInputDispatcher.cs:513`），不会最大化、也不设分辨率。
 - 变大期间（17:16–17:20）识别开始不稳：17:17:02「检测到闪光效果页面，但未识别到卡牌」、17:17:48 点击被拦、17:18:12 动作重试达上限、17:19 起「命运选择奖励」页反复点同一个选项直到 17:20:14「画面卡住，已持续132秒」，然后游戏被重启。1600x900 是 16:9，1920x1057 ≈ 1.816:1，相对坐标/模板按 16:9 调的，非 16:9 会偏 → 建议程序运行期间保持游戏窗口 1600x900（或任意 16:9 窗口/全屏），不要最大化到带标题栏的非 16:9 客户区。
+
+## 记录 · 2027-01-01 17:20 BUG：游戏关掉再打开 → 多生成一个实例（旧的还在）；暂停后关/开游戏，旧实例恢复不了（用户报告）
+
+**日志（当前 run，WIN-01 会话 16:51–17:22）**：
+
+```
+16:24:12  WIN-01 <- PC 版 · ssr-xcent · 卡厄思梦境（自动加载实例：新增 1 个）
+16:51:04  WIN-01 启动：运行中
+17:20:20  目标状态更新：PC 版 0 个（游戏关闭）
+17:20:27  WIN-01 暂停：已暂停（自动卡厄思模式 · 已暂停 · 等待恢复运行）
+17:20:30  WIN-02 <- PC 版 · ssr-xcent · 卡厄思梦境（自动加载实例：新增 1 个）   ← 重开游戏后多出的“机器”，暂停中的 WIN-01 仍在
+17:21:40  已移除 WIN-02
+17:21:41  WIN-01 启动：运行中（会话已恢复）
+17:21:42  WIN-03 <- PC 版 …（又新增一个）
+17:22:06  已移除 WIN-01
+17:22:07  已移除 WIN-03
+17:22:08  WIN-04 <- PC 版 …（又新增）
+17:22:17  WIN-04 连接 1600x900 正常运行
+```
+
+（WIN-02/03/04 都是同一个游戏进程重启后被当成新目标；用户看到列表里多出机器、旧的暂停实例还在。）
+
+**原因 1：重绑定一定失败 → 每次重启都多一个新实例**
+- `Automation.Targets.Windows\WindowsTargetDiscovery.cs:184-185`：`signature = $"{processPath}|{className}|{processId}"`；`instanceId = Hash(signature)` → `ProviderInstanceId` 是一个**哈希串（不含 `|`）**；游戏重启 pid 变 → id 变。
+- `Kes.Gui\ViewModels\MainWindowViewModel.cs:843` `TryRebindRestartedSession` 用 `InstanceStem`（`:889`，`LastIndexOf('|')` 之前的前缀）比较新旧实例是否为同一游戏——但 `ProviderInstanceId` 是哈希，`InstanceStem` 返回的就是整个哈希 → 新旧哈希永远不相等 → **永远 rebind 失败**（日志里从没出现「目标已重启，会话 … 重新绑定到 …」）→ `AddDiscoveredTargets`（`:895` 起）走 `TryAddSession` 新增实例（WIN-02/03/04）。
+- 注释里以为 id 是 `path|class|pid`（stem = 路径+类名），实际拿到的是 `Hash(path|class|pid)`；比较前应先恢复成原 signature，或改用 `TargetBinding.Fingerprint`（它才是 `path|class|pid`）的前缀。
+
+**原因 2：暂停后关/开游戏，旧会话恢复不了**
+- `Kes.Gui\ViewModels\SessionViewModel.cs:334`：恢复时若 `_targetSession is not null` 只是 `_taskCoordinator.Resume()` + 状态设回 Running，**不会重新绑定窗口**。
+- 暂停后关闭游戏 → 旧窗口句柄已失效 → 恢复后仍是旧绑定：17:20:22 / 17:21:42 / 17:21:57 日志 `等待游戏画面 · 抓帧暂时没有新画面，帧总线继续轮询`、`等待新画面超时`；不会自动认新窗口 → “不能复原”。（再叠加原因 1 新开的 WIN-02/03/04 不接旧会话。）
+
+**附带**：已移除 WIN-02/01/03 是用户点了移除（`RemoveSelectedSessionAsync` 只有界面命令调用，没有自动清理）；去掉后 `AddDiscoveredTargets` 又把当前游戏当新目标加回（WIN-03、WIN-04）。
+
+**期望**：游戏重启后复用原会话（如 WIN-01）重新绑定新窗口；暂停中的旧会话也跟随新窗口，恢复后继续；不应重复生成新实例或留下失效旧实例。
