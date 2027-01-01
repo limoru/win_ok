@@ -1368,3 +1368,13 @@ private static bool IsCopyCardFrameFresh(ChaosModePage page)
 4. 配额用尽时：复制选卡页直接跳过本次复制奖励；事件里「含复制」的选项是否像删除一样排到最后 / 不选——待确认。
 5. 测试：数量耗尽不再选、跨层累计、确认才记账（取消不记）、旧字符串列表按每项 1 次、schema 解析。
 6. 实现后把「绯 · 不朽的假说」方案的复制卡牌列表改成 燎原×2、雨霖铃×1；「艾瑟娅 · 不朽的假说」的 充能特调（旧格式 = 1 次，不变）。
+
+## 打包 · Windows 安装包（2027-01-01）
+
+- 新增根目录 `pack-installer.ps1` 和 `installer\KesAutomation.iss`（Inno Setup 7，中文/英文安装向导）。
+- `Kes.Gui\Kes.Gui.csproj` 新增 `<CetCompat>false</CetCompat>`：.NET 9 apphost 默认带 CET 兼容标记，在部分 Win10 22H2 上启动即 0xC0000602 fail-fast（dotnet/runtime#110920、#116296）。`UseAppHost` 仍为 false（平时用 `dotnet Kes.Gui.dll` 运行）；打包脚本传 `-p:UseAppHost=true -p:CetCompat=false` 并删除 apphost 中间缓存，保证生成的 `Kes.Gui.exe` 生效。
+- 构建流程：`dotnet publish Kes.Gui -c Release -r win-x64 --self-contained true` → 复制 `models\ppocrv5` → 裁掉 OpenVINO `*_gpu_*` / `*_npu_*`（约 140MB）、除 `zh-Hans` 外的语言资源目录、`cache.json`、`logs` → `.artifacts\release` 378.3MB / 353 文件 → Inno Setup 压缩成 `.artifacts\installer\KesAutomation-Setup-1.0.0.exe` 112.9MB。
+- 安装行为：`PrivilegesRequired=lowest`，装到 `%LOCALAPPDATA%\Programs\KesAutomation`；开始菜单快捷方式（程序 + 卸载），桌面图标可选；HKCU 卸载项。配置种子从构建机 `%LOCALAPPDATA%\KesAutomation\configs` 复制三个 json，`onlyifdoesntexist` 不覆盖；`-NoConfigs` 可跳过。安装/卸载脚本会把日志目录一起清理（`[UninstallDelete]`），配置和 frame-samples 保留。
+- 本机验证（Win10 22H2 19045）：安装 exit 0，355 文件 382.6MB；在 `DOTNET_ROOT=C:\nonexistent-dotnet-dir`、`DOTNET_MULTILEVEL_LOOKUP=0` 下安装后的 `Kes.Gui.exe` 正常启动、写日志；卸载 exit 0，程序目录/快捷方式/卸载注册表项全部清除，配置未变。
+- 环境坑（重要）：本机 `D:\work\win_ok` 工作区文件带 `Low Mandatory Level` 完整性标签，从工作区启动的 exe 会以 Low integrity 运行，写 `%TEMP%`、开始菜单、HKCU 都报错误 5（拒绝访问）。Inno Setup 6 和 7 编译出的 setup 都继承 Low 标签，所以首次安装失败（先无法创建 `%TEMP%\is-*.tmp`，换 TEMP 后又在创建快捷方式、写 HKCU 卸载项时失败）；对 setup 执行 `icacls <文件> /setintegritylevel Medium` 后同一个安装包完全正常。`pack-installer.ps1` 已在最后自动设置 Medium；另外 ISCC 自身以 Low 运行，覆盖不了已设为 Medium 的旧 setup，所以编译前先删除旧安装包。之前快测试 17 个 `%TEMP%` `UnauthorizedAccessException` 很可能也是同一原因（不是代码 bug）。
+- 待办/注意：安装包未签名，其他机器首次运行可能有 SmartScreen 提示；当前版本号固定 1.0.0（在 `installer\KesAutomation.iss` 的 `MyAppVersion` 改）；构建机首次运行脚本需要连接 nuget.org 还原自包含运行时包并下载 Tools.InnoSetup 7.1.1。

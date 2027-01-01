@@ -64,6 +64,22 @@ dotnet run --project Kes.Gui\Kes.Gui.csproj
 
 程序启动后，选择游戏窗口，为窗口配置或选择一个任务方案，然后启动任务。
 
+## 打包 Windows 安装包
+
+在仓库根目录运行（需要 .NET 9 SDK；首次还原依赖和下载 Inno Setup 编译器需要访问 nuget.org）：
+
+```powershell
+.\pack-installer.ps1
+```
+
+产物：`.artifacts\installer\KesAutomation-Setup-1.0.0.exe`
+
+- 自包含 win-x64 发布，目标机不需要安装 .NET；随包带 OCR 模型 `models\ppocrv5` 和 `Assets\ChaosFeatures`，并去掉 OpenVINO 的 GPU/NPU 插件和其他语言的 WPF 资源。
+- 按用户安装到 `%LOCALAPPDATA%\Programs\KesAutomation`，不需要管理员权限；创建开始菜单快捷方式（含卸载入口），桌面图标在安装向导里可选，卸载项出现在 Windows 的“应用和功能”里。
+- 默认把构建机 `%LOCALAPPDATA%\KesAutomation\configs` 下的 `task-profiles.json`、`app-preferences.json`、`session-selections.json` 作为初始配置带到目标机，只复制目标机尚不存在的文件，不覆盖已有配置；不想带配置时运行 `.\pack-installer.ps1 -NoConfigs`。
+- 目标机：Windows 10 2004（19041）/ Windows 11 x64。游戏画面仍需保持 16:9。安装包当前未签名，其他机器首次运行可能被 SmartScreen 提示。
+- 安装包使用自包含运行时，不需要额外的 .NET 安装；构建机如果是 Low integrity 沙箱，脚本会把最终安装包提升为 Medium 完整性，避免安装时无法写 `%TEMP%`、开始菜单和 HKCU。
+
 ## 项目结构
 
 | 目录 | 说明 |

@@ -22,8 +22,11 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
-    <!-- Use the dotnet host in this environment; the .NET 9 apphost hits a CET fail-fast on the current Windows build. -->
+    <!-- 平时用 dotnet 宿主运行（run-gui.cmd）；打包安装包时由 pack-installer.ps1 传 UseAppHost=true 生成 Kes.Gui.exe。 -->
     <UseAppHost>false</UseAppHost>
+    <!-- .NET 9 apphost 默认带 CET 兼容标记，在部分 Windows 10 22H2 上启动即 0xC0000602 fail-fast
+         （dotnet/runtime#110920、#116296）；生成 exe 时必须关掉。 -->
+    <CetCompat>false</CetCompat>
   </PropertyGroup>
 
 </Project>
