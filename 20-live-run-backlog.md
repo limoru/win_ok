@@ -1432,3 +1432,16 @@ private static bool IsCopyCardFrameFresh(ChaosModePage page)
 - 不是复制问题：本轮 01:22:45、01:27:25、01:30:36 的复制主战员都走了正常的「复制主战员确认（模板定位的橙色按钮已可用）」，日志里没有任何 `临时保底/临时逻辑/临时跳过` 标记。新的临时复制跳过逻辑没有触发。
 - 手动恢复：在这个事件页点右侧「帮忙拆解 触发事件[拆解支援]」即可继续；当前已经恢复运行。
 - 修复方向（待确认，本次未改代码）：选项页签名比较不要要求 OCR 文本逐字相等（例如签名改用选项 key 集合或模糊匹配，或只判断「之前离开过且现在又是事件选项页」）。补回归测试：先点「询问研究员确认信息[补给员的餐食]」→回到同页但 OCR 变成「[补给员的餐]」→ 应改选「帮忙拆解触发事件[拆解支援]」。
+
+## 临时修复 · 事件选项页签名改为按选项 key 比较（2027-01-02；有更稳选项页识别后删除/替换）
+
+- 背景：`091f1b5`（事件「补给员的餐」，OCR 把「餐食」读成「餐」导致整页选项文字签名不相等，点过「询问研究员…」回到同一页也无法改选「帮忙拆解…」而等待约 279 秒）。
+- 改动（`Kes.Tasks\ChaosModeTask.Event.cs`）：
+  - `BuildEventOptionPageSignature` 从「整页 OCR 全文（去标点后完整描述）按横坐标拼接」改为「每个选项用 `BuildEventOptionKey`（去标点后前 10 个字母/数字），按横坐标/纵坐标排序后用 `|` 拼接」。
+  - `PendingEventOptionPageSignature`、`TriedEventOptionPageSignature`、`IsReturnedToSameEventOptionPage`、`TrySwitchFromReturnedEventOption`、`ExcludeTriedEventOptions`、`ResolveEventOptionActionKey` 全都继续用这个签名；`PendingEventOptionKey` / `TriedEventOptionKeys` 本来就用 key，语义统一。
+  - 换选成功的日志补一句「（临时：按选项 key 认页，容忍 OCR 漏字）」，方便以后按日志确认临时逻辑在工作。
+  - 代码注释标 `临时容错（TODO：有更稳的选项页识别后删除或替换）`。
+- 测试：新增 `ChaosEventOptionLiveRunTests.ReturnedOptionPageWithAnOcrMissingCharacterStillSwitchesToTheUntriedOption`：
+  - 先识别并点选「询问研究员确认信息[补给员的餐食]」（选中+确认两次）→ 旁白页 → 回到选项页时 OCR 读成「询问研究员确认信息[补给员的餐]」（漏「食」）→ 应仍判定为回到同一页，并把已点选项记为已试过，改点右侧「帮忙拆解触发事件[拆解支援]」。
+  - 事件选项测试 46 通过；快测试 1860 通过 / 17 失败 / 总计 1877（17 个仍是已知 `%TEMP%` 权限问题，新增测试通过）。
+- 限制（临时方案）：页面签名只看每个选项前 10 个字母/数字；如果 OCR 漏字发生在前 10 个字内，`PendingEventOptionKey` 会匹配不上（会清掉待确认并按正常流程重选），或者两个选项的前 10 个字相同会误当同一页。更稳的写法应优先用页面模板/选项列表在事件节点内做匹配；届时删掉本函数里的 key 拼接即可恢复。

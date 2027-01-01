@@ -416,6 +416,41 @@ public sealed class ChaosEventOptionLiveRunTests
     }
 
     [Fact]
+    public async Task ReturnedOptionPageWithAnOcrMissingCharacterStillSwitchesToTheUntriedOption()
+    {
+        // 临时容错（TODO：有更稳的选项页识别后删除或替换）：
+        // 2027-01-02 01:32 实机：点「询问研究员确认信息[补给员的餐食]」后回到同一页，
+        // OCR 第二次读成「询问研究员确认信息[补给员的餐]」（漏「食」）；按整页 OCR 全文
+        // 签名会被误判成不是同一页而永久等待。改成按选项 key 比较后仍应改选没试过的选项。
+        var task = new ChaosModeTask();
+        task.RunState.EventRandom = new W2FixedRandom(0);
+        var config = Config();
+
+        var first = await new EventScene()
+            .Option(LeftX, "询问研究员确认信息[补给员的餐食]")
+            .Option(RightX, "帮忙拆解触发事件[拆解支援]")
+            .RunAsync(task, config);
+        AssertOptionClicked(first.Input, LeftX);
+
+        var away = await new EventScene().Line("旁白", 0.5, 0.835).RunAsync(task, config);
+        Assert.Empty(away.Input.Clicks);
+        Assert.True(task.RunState.PendingEventOptionLeftPage);
+
+        var back = await new EventScene()
+            .Option(LeftX, "询问研究员确认信息[补给员的餐]")
+            .Option(RightX, "帮忙拆解触发事件[拆解支援]")
+            .RunAsync(task, config);
+
+        AssertOptionClicked(back.Input, RightX);
+        Assert.Contains(
+            back.Logs,
+            log => log.Contains("又回到了选项文字完全相同的页面，记为已试过", StringComparison.Ordinal));
+        Assert.Contains(back.Logs, log => log.Contains("没试过的 1 个选项", StringComparison.Ordinal));
+        Assert.DoesNotContain(back.Logs, log => log.Contains("不再重复点击", StringComparison.Ordinal));
+        Assert.Contains("询问研究员确认信息补", task.RunState.TriedEventOptionKeys);
+    }
+
+    [Fact]
     public async Task ReturnedPagePrefersTheUntriedEquipmentOptionByPriority()
     {
         // 回到同一页后在剩余选项里仍按优先级选：装备优先级命中「传说装备」就选它，而不是随机。

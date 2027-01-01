@@ -764,9 +764,13 @@ public sealed partial class ChaosModeTask
         await ClickEventOptionTwiceAsync(page, option, cancellationToken).ConfigureAwait(false);
     }
 
+    // 临时容错（TODO：有更稳的选项页识别后删除或替换）：
+    // 2027-01-02 01:32 实机：点「询问研究员确认信息[补给员的餐食]」后回到同一选项页，
+    // OCR 第二次读成「询问研究员确认信息[补给员的餐]」（漏了「食」）；按整页 OCR 全文比较
+    // 会认为不是同一页而永久等待。改用每个选项的稳定 key（前 10 个字母/数字）作为整页签名，
+    // 与 TriedEventOptionKeys 使用的 key 一致，允许 OCR 在 key 之后漏字/多字。
     /// <summary>
-    /// 批次 W2：整页选项文字的签名（每个选项只保留文字和数字，按横坐标排序后拼接）。
-    /// 签名相同就是「选项文字完全相同的选项页」。
+    /// 批次 W2：整页选项文字的签名（临时改为按选项 key 拼接；同 TriedEventOptionKeys）。
     /// </summary>
     private static string BuildEventOptionPageSignature(IReadOnlyList<EventOption> options)
         => string.Join(
@@ -774,7 +778,7 @@ public sealed partial class ChaosModeTask
             options
                 .OrderBy(option => option.CenterX)
                 .ThenBy(option => option.CenterY)
-                .Select(option => new string(option.Description.Where(char.IsLetterOrDigit).ToArray())));
+                .Select(option => BuildEventOptionKey(option.Description)));
 
     /// <summary>
     /// 批次 W2：点选（选中+确认）之后，本帧路由里没有 event-task（不是事件选项页）就记下「已离开选项页」。
@@ -848,7 +852,7 @@ public sealed partial class ChaosModeTask
         }
 
         page.Context.LogInfo(
-            $"事件选项「{pendingOption.Description}」点过（选中+确认）之后又回到了选项文字完全相同的页面，记为已试过；"
+            $"事件选项「{pendingOption.Description}」点过（选中+确认）之后又回到了选项文字完全相同的页面，记为已试过（临时：按选项 key 认页，容忍 OCR 漏字）；"
             + $"改在没试过的 {untried.Count} 个选项里按原优先级规则选择。",
             "activity");
         state.PendingEventOptionKey = string.Empty;
