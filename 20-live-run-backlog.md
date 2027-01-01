@@ -1342,3 +1342,29 @@ private static bool IsCopyCardFrameFresh(ChaosModePage page)
 **附带**：已移除 WIN-02/01/03 是用户点了移除（`RemoveSelectedSessionAsync` 只有界面命令调用，没有自动清理）；去掉后 `AddDiscoveredTargets` 又把当前游戏当新目标加回（WIN-03、WIN-04）。
 
 **期望**：游戏重启后复用原会话（如 WIN-01）重新绑定新窗口；暂停中的旧会话也跟随新窗口，恢复后继续；不应重复生成新实例或留下失效旧实例。
+
+## 需求 · 「复制卡牌列表」也支持数量：卡名 + 本局最多复制次数（类似「移除卡牌列表」）（2027-01-01 用户提出）
+
+**需求**：现在「复制卡牌列表」还是纯卡名列表；希望像「移除卡牌列表」一样，每项 = 卡名 + 本局最多复制次数（1~9，同名合并、留空忽略），合计次数 = 这一局按列表最多复制几张。复制够的卡不再选，全部用完 / 页面上找不到 → 跳过本次复制奖励。
+
+**例子**：用户给的绯卡组截图里：燎原 3 张（2 张「已复制」）、雨霖铃 2 张（1 张「已复制」）→ 新方案「绯 · 不朽的假说」的复制配额应为 **燎原×2、雨霖铃×1**（这个方案现在的 `复制卡牌列表 = ["燎原","雨霖铃"]` 是旧格式、没有数量 → 按旧格式每项 1 次；等实现后再改成数量）。
+
+**现状代码**：
+- 配置：`Kes.Tasks\Configuration\ChaosModeConfigSchema.cs:239` `List("复制卡牌列表", [...])` —— 需要改成 `CountedList(...)`（`移除卡牌列表` 在 `:221` 已经是 `CountedList` + `RemovalCardCountMaximum = 9`）。读配置可用 `TaskConfigReader.GetCountedList("复制卡牌列表")`（`TaskConfigReader.cs:77`；旧字符串列表按每项 1 次兼容，删除列表已有同样做法）。
+- 用到「复制卡牌列表」的两处（`Kes.Tasks\ChaosModeTask.ShopRest.cs`）：
+  1. `HandleSelectCardAsync`（`:1439` `"复制" => "复制卡牌列表"`；`:1534` 用 `GetStringList(configKey)` → `RunSelectCardAsync`）——「请选择N张要复制的卡牌」选卡页（事件/奖励的复制卡牌）：按剩余配额选、够了停；没剩余 → 跳过/取消。
+  2. `HandleCopyCardChoiceAsync`（`:1721` `var priority = page.Context.Config.GetStringList("复制卡牌列表")`）——选主战员后的「选择要复制的卡牌」页（`copy-card-choice` 路由）：按配额顺序选卡；没有可复制的 → 走现有的未命中点「跳过」分支（`:1778` 注释）。
+- 状态：`ChaosRunState` 目前只有 `CopyMember*` / `CopyCardClickedAt` / `CopyCardFallbackPoint` 等过程状态，**没有本局已复制次数的字典**（对比删除有 `ChaosRunState.CardRemoval.cs` 的 `RemovedListCardCounts` / `PendingRemovedCards`：`ResetLayer` 保留、`ResetMission` 清空 = 本局跨层累计）。
+
+**可参照的「移除卡牌列表」实现（批次 R）**：
+- `Kes.Tasks\ChaosCardRemovalLogic.cs`：`CountedListItem` + `BuildQuota` / `Remaining` / `MatchListName` / `TotalCount`（纯逻辑，可复用/泛化）
+- `Kes.Tasks\ChaosModeTask.CardRemoval.cs:24-50`：`GetRemovalQuota` / `GetRemainingRemovalQuota`；`:205-211` 在点「移除」确认时 `RemovedListCardCounts[name]++` 并打日志 `移除卡牌列表「X」本局已删{done}/{configured}次`；选卡时先记 `PendingRemovedCards`，取消/被拦不记。
+- 现有复制选卡有 `PendingCardSelectionConfirm` / `MarkPendingCardSelectionConfirm`（`ShopRest.cs` 里）可挂「确认时再记账」。
+
+**实现建议（待做，本次未改代码）**：
+1. schema `:239` 改 `CountedList("复制卡牌列表", [...], 9, "每项填写卡名和本局最多复制的次数（1-9）……")`；GUI 按 schema 自动显示「卡名 + 次数」编辑。
+2. 两处读取改 `GetCountedList`（或新 `ChaosCardCopyLogic`，复用 `ChaosCardRemovalLogic` 的配额逻辑）；`RunSelectCardAsync` / `ClickRemovalListCardsAsync` 的按配额选卡同样处理复制。
+3. `ChaosRunState` 加 `CopiedListCardCounts`（Dictionary<string,int>）与 `PendingCopiedCards`（若需要），生命周期同 `RemovedListCardCounts`；复制确认时记账，日志 `复制卡牌列表「燎原」本局已复制{done}/{configured}次`。目标卡 / target 卡（`选择复制 target 卡牌`）是否也占配额待确认。
+4. 配额用尽时：复制选卡页直接跳过本次复制奖励；事件里「含复制」的选项是否像删除一样排到最后 / 不选——待确认。
+5. 测试：数量耗尽不再选、跨层累计、确认才记账（取消不记）、旧字符串列表按每项 1 次、schema 解析。
+6. 实现后把「绯 · 不朽的假说」方案的复制卡牌列表改成 燎原×2、雨霖铃×1；「艾瑟娅 · 不朽的假说」的 充能特调（旧格式 = 1 次，不变）。
